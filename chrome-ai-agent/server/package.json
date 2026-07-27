@@ -4,14 +4,23 @@
   "type": "module",
   "scripts": {
     "dev": "node index.js",
-    "check": "node --check index.js"
+    "check": "node --check index.js && node --check agent-protocol.js && node --check codex-exec-utils.js && node --check file-utils.js && node --check ollama-client.js && node --check provider-config.js && node --check ../extension/provider-model-utils.js && node --check ../extension/action-utils.js && node --check ../extension/agent-loop-utils.js && node --check ../extension/agent-memory-utils.js && node --check ../extension/background.js && node --check ../extension/content.js && node --check ../extension/sidepanel.js",
+    "test": "node --test"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.66.0",
     "@openai/codex": "^0.142.5",
     "cors": "^2.8.5",
     "dotenv": "^17.2.0",
+    "exceljs": "^4.4.0",
     "express": "^5.1.0",
+    "officeparser": "^7.3.0",
     "openai": "^6.0.0"
+  },
+  "devDependencies": {
+    "fflate": "^0.8.3"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
   }
 }

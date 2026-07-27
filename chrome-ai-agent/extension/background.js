@@ -1,9 +1,6 @@
 const SCREENSHOT_MAX_WIDTH = 1200;
 const SCREENSHOT_MAX_HEIGHT = 1200;
-const SCREENSHOT_QUALITY = 0.72;
-const AX_MAX_FRAMES = 12;
-const AX_MAX_NODES_PER_FRAME = 220;
-const AX_DEPTH = 7;
+const SCREENSHOT_QUALITY = 0.78;
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
@@ -28,17 +25,7 @@ function tabsSendMessage(tabId, message, options = {}) {
     chrome.tabs.sendMessage(tabId, message, options, response => {
       const error = runtimeError();
       if (error) reject(error);
-      else resolve(response);
-    });
-  });
-}
-
-function captureVisibleTab(windowId, options) {
-  return new Promise((resolve, reject) => {
-    chrome.tabs.captureVisibleTab(windowId, options, dataUrl => {
-      const error = runtimeError();
-      if (error) reject(error);
-      else resolve(dataUrl);
+      else resolve(response || {});
     });
   });
 }
@@ -49,6 +36,29 @@ function getAllFrames(tabId) {
       const error = runtimeError();
       if (error) reject(error);
       else resolve(frames || []);
+    });
+  });
+}
+
+function executeContentScript(tabId, frameId) {
+  return new Promise((resolve, reject) => {
+    chrome.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      files: ["content.js"]
+    }, results => {
+      const error = runtimeError();
+      if (error) reject(error);
+      else resolve(results || []);
+    });
+  });
+}
+
+function captureVisibleTab(windowId, options) {
+  return new Promise((resolve, reject) => {
+    chrome.tabs.captureVisibleTab(windowId, options, dataUrl => {
+      const error = runtimeError();
+      if (error) reject(error);
+      else resolve(dataUrl);
     });
   });
 }
@@ -87,15 +97,13 @@ async function getActiveTab() {
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
   let binary = "";
-
   for (let index = 0; index < bytes.length; index += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
   }
-
   return btoa(binary);
 }
 
-async function compressScreenshot(dataUrl) {
+async function compressScreenshot(dataUrl, tab) {
   try {
     const sourceBlob = await (await fetch(dataUrl)).blob();
     const bitmap = await createImageBitmap(sourceBlob);
@@ -108,21 +116,20 @@ async function compressScreenshot(dataUrl) {
     const height = Math.max(Math.round(bitmap.height * scale), 1);
     const canvas = new OffscreenCanvas(width, height);
     const context = canvas.getContext("2d");
-
     context.drawImage(bitmap, 0, 0, width, height);
     bitmap.close?.();
-
     const outputBlob = await canvas.convertToBlob({
       type: "image/jpeg",
       quality: SCREENSHOT_QUALITY
     });
-    const base64 = arrayBufferToBase64(await outputBlob.arrayBuffer());
 
     return {
-      dataUrl: `data:image/jpeg;base64,${base64}`,
+      dataUrl: `data:image/jpeg;base64,${arrayBufferToBase64(await outputBlob.arrayBuffer())}`,
       mediaType: "image/jpeg",
       width,
       height,
+      viewportWidth: Number(tab.width) || 0,
+      viewportHeight: Number(tab.height) || 0,
       bytes: outputBlob.size,
       capturedAt: new Date().toISOString()
     };
@@ -130,257 +137,467 @@ async function compressScreenshot(dataUrl) {
     return {
       dataUrl,
       mediaType: dataUrl.slice(5, dataUrl.indexOf(";")) || "image/png",
-      width: 0,
-      height: 0,
+      width: Number(tab.width) || 0,
+      height: Number(tab.height) || 0,
+      viewportWidth: Number(tab.width) || 0,
+      viewportHeight: Number(tab.height) || 0,
       bytes: Math.round(dataUrl.length * 0.75),
       capturedAt: new Date().toISOString(),
-      warning: `Screenshot captured but could not be compressed: ${error.message}`
+      warning: `Screenshot captured without compression: ${error.message}`
     };
   }
 }
 
-async function captureScreenshotForTab(tab) {
-  const dataUrl = await captureVisibleTab(tab.windowId, { format: "png" });
-  return compressScreenshot(dataUrl);
-}
+async function collectScreenshotPage() {
+  const tab = await getActiveTab();
+  if (!tab?.id) return { error: "No active tab found." };
 
-function flattenFrameTree(node, output = []) {
-  if (!node?.frame) return output;
-
-  output.push({
-    frameId: node.frame.id,
-    parentFrameId: node.frame.parentId || "",
-    url: node.frame.url || "",
-    name: node.frame.name || "",
-    securityOrigin: node.frame.securityOrigin || ""
-  });
-
-  for (const child of node.childFrames || []) {
-    flattenFrameTree(child, output);
-  }
-
-  return output;
-}
-
-function axValue(value) {
-  if (!value || typeof value !== "object") return "";
-  const raw = value.value;
-  if (raw === undefined || raw === null) return "";
-  if (typeof raw === "object") return JSON.stringify(raw).slice(0, 300);
-  return String(raw).slice(0, 300);
-}
-
-function normalizeAxNode(node) {
-  const properties = {};
-
-  for (const prop of node.properties || []) {
-    if (prop?.name) properties[prop.name] = axValue(prop.value);
-  }
-
-  return {
-    nodeId: String(node.nodeId || ""),
-    parentId: String(node.parentId || ""),
-    childIds: Array.isArray(node.childIds) ? node.childIds.slice(0, 40).map(String) : [],
-    frameId: String(node.frameId || ""),
-    role: axValue(node.role),
-    name: axValue(node.name),
-    value: axValue(node.value),
-    description: axValue(node.description),
-    ignored: Boolean(node.ignored),
-    properties
+  const page = {
+    contextMode: "screenshot",
+    url: tab.url || "",
+    title: tab.title || "",
+    timestamp: new Date().toISOString(),
+    text: "",
+    chunks: [],
+    elements: [],
+    warnings: []
   };
-}
-
-async function getAccessibilityTree(tabId) {
-  const target = { tabId };
-  const warnings = [];
-  const frames = [];
 
   try {
-    await debuggerAttach(target, "1.3");
-    await debuggerSendCommand(target, "Accessibility.enable");
-
-    const frameTree = await debuggerSendCommand(target, "Page.getFrameTree");
-    const cdpFrames = flattenFrameTree(frameTree.frameTree).slice(0, AX_MAX_FRAMES);
-
-    for (const frame of cdpFrames) {
-      try {
-        const result = await debuggerSendCommand(target, "Accessibility.getFullAXTree", {
-          depth: AX_DEPTH,
-          frameId: frame.frameId
-        });
-
-        frames.push({
-          frameId: frame.frameId,
-          url: frame.url,
-          nodes: (result.nodes || []).slice(0, AX_MAX_NODES_PER_FRAME).map(normalizeAxNode),
-          truncated: (result.nodes || []).length > AX_MAX_NODES_PER_FRAME
-        });
-      } catch (error) {
-        warnings.push(`Accessibility tree unavailable for frame ${frame.url || frame.frameId}: ${error.message}`);
-      }
-    }
+    const dataUrl = await captureVisibleTab(tab.windowId, { format: "png" });
+    page.screenshot = await compressScreenshot(dataUrl, tab);
+    if (page.screenshot.warning) page.warnings.push(page.screenshot.warning);
   } catch (error) {
-    warnings.push(`Accessibility extraction unavailable: ${error.message}`);
-  } finally {
-    await debuggerDetach(target);
+    page.warnings.push(`Screenshot capture failed: ${error.message}`);
   }
 
-  return {
-    capturedAt: new Date().toISOString(),
-    frames,
-    warnings
-  };
+  return { tab, page };
 }
 
-function normalizeFrameInfo(frame) {
-  return {
-    frameId: frame.frameId,
-    parentFrameId: frame.parentFrameId ?? -1,
-    url: frame.url || "",
-    errorOccurred: Boolean(frame.errorOccurred)
-  };
+async function sendFrameMessage(tabId, frameId, message) {
+  try {
+    return await tabsSendMessage(tabId, message, { frameId });
+  } catch (firstError) {
+    await executeContentScript(tabId, frameId);
+    return tabsSendMessage(tabId, message, { frameId });
+  }
 }
 
-function annotateFrameSnapshot(snapshot, frame) {
-  const frameId = frame.frameId;
-  const frameUrl = frame.url || snapshot?.url || "";
-
-  return {
-    ...snapshot,
-    frameId,
-    parentFrameId: frame.parentFrameId ?? -1,
-    url: snapshot?.url || frameUrl,
-    elements: (snapshot?.elements || []).map(element => ({ ...element, frameId })),
-    formValues: (snapshot?.formValues || []).map(value => ({ ...value, frameId })),
-    chunks: (snapshot?.chunks || []).map(chunk => ({ ...chunk, frameId }))
-  };
-}
-
-function aggregateFrameSnapshots(tab, frames, snapshots, warnings) {
-  const accessibleFrames = snapshots.map(item => item.snapshot);
-  const elements = accessibleFrames.flatMap(frame => frame.elements || []);
-  const formValues = accessibleFrames.flatMap(frame => frame.formValues || []);
-  const chunks = accessibleFrames.flatMap(frame => frame.chunks || []);
-  const text = chunks.map(chunk => chunk.text).join("\n\n").slice(0, 24000);
-
-  return {
-    url: tab.url || accessibleFrames[0]?.url || "",
-    title: tab.title || accessibleFrames[0]?.title || "",
-    timestamp: new Date().toISOString(),
-    text,
-    frames: frames.map(normalizeFrameInfo),
-    accessibleFrames,
-    elements,
-    formValues,
-    chunks,
-    scroll: accessibleFrames.find(frame => frame.frameId === 0)?.scroll || accessibleFrames[0]?.scroll || {},
-    warnings
-  };
-}
-
-async function collectDeepPageContext(options = {}) {
+async function collectDomPage() {
   const tab = await getActiveTab();
-
-  if (!tab?.id) {
-    return { error: "No active tab found." };
-  }
-
+  if (!tab?.id) return { error: "No active tab found." };
   const warnings = [];
   let frames = [];
 
   try {
     frames = await getAllFrames(tab.id);
   } catch (error) {
-    warnings.push(`Could not enumerate frames: ${error.message}`);
+    warnings.push(`Could not enumerate page frames: ${error.message}`);
   }
-
-  if (!frames.length) {
-    frames = [{ frameId: 0, parentFrameId: -1, url: tab.url || "" }];
-  }
+  if (!frames.length) frames = [{ frameId: 0, parentFrameId: -1, url: tab.url || "" }];
 
   const snapshots = [];
-
   for (const frame of frames) {
     try {
-      const snapshot = await tabsSendMessage(
+      const snapshot = await sendFrameMessage(
         tab.id,
-        { type: "GET_FRAME_CONTEXT" },
-        { frameId: frame.frameId }
+        frame.frameId,
+        { type: "GET_DOM_SNAPSHOT" }
       );
+      if (!snapshot?.snapshotId) throw new Error("Frame returned no DOM snapshot.");
+      snapshots.push({ frame, snapshot });
+    } catch (error) {
+      warnings.push(`Could not read frame ${frame.frameId}: ${error.message}`);
+    }
+  }
 
-      if (snapshot?.error) {
-        warnings.push(`Frame ${frame.url || frame.frameId}: ${snapshot.error}`);
-        continue;
-      }
+  const pageSnapshotId = `page-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const elements = [];
+  const regions = [];
+  const chunks = [];
+  let textChars = 0;
 
-      snapshots.push({
-        frame,
-        snapshot: annotateFrameSnapshot(snapshot || {}, frame)
+  for (const { frame, snapshot } of snapshots) {
+    for (const element of snapshot.elements || []) {
+      if (elements.length >= 300) break;
+      elements.push({
+        ...element,
+        targetId: `t${elements.length + 1}`,
+        localTargetId: element.targetId,
+        frameId: frame.frameId,
+        frameSnapshotId: snapshot.snapshotId
       });
-    } catch (error) {
-      warnings.push(`Frame ${frame.url || frame.frameId} inaccessible: ${error.message}`);
     }
-  }
-
-  const page = aggregateFrameSnapshots(tab, frames, snapshots, warnings);
-
-  if (options.includeScreenshot) {
-    try {
-      page.screenshot = await captureScreenshotForTab(tab);
-
-      if (page.screenshot.warning) {
-        page.warnings.push(page.screenshot.warning);
-      }
-    } catch (error) {
-      page.warnings.push(`Screenshot capture failed: ${error.message}`);
+    for (const region of snapshot.regions || []) {
+      if (regions.length >= 80) break;
+      regions.push({
+        ...region,
+        targetId: `r${regions.length + 1}`,
+        localTargetId: region.targetId,
+        frameId: frame.frameId,
+        frameSnapshotId: snapshot.snapshotId
+      });
     }
+    for (const chunk of snapshot.chunks || []) {
+      if (chunks.length >= 60 || textChars >= 24000) break;
+      const remaining = 24000 - textChars;
+      const text = String(chunk || "").slice(0, remaining);
+      if (!text) continue;
+      chunks.push(text);
+      textChars += text.length;
+    }
+    warnings.push(...(snapshot.warnings || []).map(warning =>
+      `Frame ${frame.frameId}: ${warning}`
+    ));
   }
 
-  if (options.includeAccessibility) {
-    page.accessibility = await getAccessibilityTree(tab.id);
-    page.warnings.push(...(page.accessibility.warnings || []));
-  }
+  const primary = snapshots.find(item => item.frame.frameId === 0) || snapshots[0];
+  const domSufficient = Boolean(
+    primary?.snapshot &&
+    primary.snapshot.fallback?.sufficient !== false
+  );
+  const fallbackReasons = primary?.snapshot?.fallback?.reasons || (
+    primary ? [] : ["dom-unavailable"]
+  );
 
-  return { tab, page };
+  return {
+    tab,
+    page: {
+      contextMode: "dom",
+      snapshotId: pageSnapshotId,
+      url: tab.url || primary?.snapshot?.url || "",
+      title: tab.title || primary?.snapshot?.title || "",
+      timestamp: new Date().toISOString(),
+      visibleText: chunks.join("\n").slice(0, 24000),
+      chunks,
+      elements,
+      regions,
+      scroll: primary?.snapshot?.scroll || {},
+      primaryFrameSnapshotId: primary?.snapshot?.snapshotId || "",
+      domSufficient,
+      fallbackReasons,
+      warnings
+    }
+  };
 }
 
-async function runActionInFrame(message) {
+async function runDomAction(action) {
   const tab = await getActiveTab();
-  const action = message.action || {};
-  const frameId = Number.isFinite(action.frameId) ? action.frameId : 0;
-
-  if (!tab?.id) {
-    return { error: "No active tab found." };
+  if (!tab?.id) return { error: "No active tab found.", code: "DOM_UNAVAILABLE", fallbackEligible: true };
+  const type = String(action?.type || "");
+  if (type !== "scroll" && (
+    !Number.isInteger(action.frameId) ||
+    !action.frameSnapshotId ||
+    !action.localTargetId
+  )) {
+    return { error: "DOM action target is invalid.", code: "TARGET_STALE", fallbackEligible: true };
   }
+  const frameId = type === "scroll" ? 0 : action.frameId;
+  const routedAction = {
+    ...action,
+    snapshotId: action.frameSnapshotId || "",
+    localTargetId: action.localTargetId || ""
+  };
 
   try {
-    return await tabsSendMessage(
+    const result = await sendFrameMessage(
       tab.id,
-      {
-        type: message.collection ? "RUN_COLLECTION_ACTION" : "RUN_ACTION",
-        action
-      },
-      { frameId }
+      frameId,
+      { type: "RUN_DOM_ACTION", action: routedAction }
     );
+    if (result?.readResult) result.readResult.targetId = action.targetId;
+    return result;
   } catch (error) {
-    return { error: `Could not run action in frame ${frameId}: ${error.message}` };
+    return {
+      error: `Could not run DOM action: ${error.message}`,
+      code: "DOM_UNAVAILABLE",
+      fallbackEligible: true
+    };
+  }
+}
+
+function pointActionCoordinates(action, tab) {
+  const screenshotWidth = Number(action.screenshotWidth);
+  const screenshotHeight = Number(action.screenshotHeight);
+  const viewportWidth = Number(tab.width);
+  const viewportHeight = Number(tab.height);
+  const x = Number(action.x);
+  const y = Number(action.y);
+  if (![screenshotWidth, screenshotHeight, viewportWidth, viewportHeight, x, y].every(Number.isFinite)) {
+    throw new Error("Invalid screenshot coordinates.");
+  }
+
+  const cssX = Math.round(x * viewportWidth / screenshotWidth);
+  const cssY = Math.round(y * viewportHeight / screenshotHeight);
+  if (cssX < 0 || cssY < 0 || cssX > viewportWidth || cssY > viewportHeight) {
+    throw new Error("Screenshot coordinates are outside the visible page.");
+  }
+  return { x: cssX, y: cssY };
+}
+
+async function inspectCoordinateTarget(target, point) {
+  await debuggerSendCommand(target, "DOM.enable");
+  const location = await debuggerSendCommand(target, "DOM.getNodeForLocation", {
+    x: point.x,
+    y: point.y,
+    includeUserAgentShadowDOM: true
+  });
+  if (!location.backendNodeId) return { backendNodeId: 0, markup: "" };
+  const outer = await debuggerSendCommand(target, "DOM.getOuterHTML", {
+    backendNodeId: location.backendNodeId
+  });
+  return {
+    backendNodeId: location.backendNodeId,
+    markup: String(outer.outerHTML || "").slice(0, 5000).toLowerCase()
+  };
+}
+
+function coordinateTargetIsBlocked(markup, allowSubmit) {
+  const sensitive = /type=["']?(?:password|hidden)|autocomplete=["']?(?:one-time-code|cc-number|cc-csc|current-password|new-password)|\b(?:password|passcode|otp|credit card|card number|cvv|cvc|secret|token|pin|pay now|place order|delete account)\b/i;
+  const unrequestedSubmit = /type=["']?submit|formaction=|>\s*(?:submit|send|post|confirm)\b/i;
+  return sensitive.test(markup) || (!allowSubmit && unrequestedSubmit.test(markup));
+}
+
+function delay(milliseconds) {
+  return new Promise(resolve => setTimeout(resolve, milliseconds));
+}
+
+async function resolveNodeObject(target, backendNodeId) {
+  const resolved = await debuggerSendCommand(target, "DOM.resolveNode", { backendNodeId });
+  return String(resolved.object?.objectId || "");
+}
+
+async function inspectEditableTarget(target, objectId, focus = false) {
+  const response = await debuggerSendCommand(target, "Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration: `function(shouldFocus) {
+      const selector = [
+        "textarea",
+        "input:not([type])",
+        "input[type=text]",
+        "input[type=search]",
+        "input[type=email]",
+        "input[type=url]",
+        "input[type=tel]",
+        "input[type=number]",
+        "[contenteditable='']",
+        "[contenteditable=true]",
+        "[contenteditable=plaintext-only]"
+      ].join(",");
+      const editable = this.matches?.(selector) ? this : this.closest?.(selector);
+      if (!editable || editable.disabled || editable.readOnly) {
+        return { editable: false, value: "" };
+      }
+      if (shouldFocus) editable.focus();
+      const contentEditable = editable.isContentEditable;
+      return {
+        editable: true,
+        contentEditable,
+        value: contentEditable ? editable.innerText : String(editable.value ?? "")
+      };
+    }`,
+    arguments: [{ value: focus }],
+    returnByValue: true
+  });
+  const value = response.result?.value;
+  return value && typeof value === "object"
+    ? value
+    : { editable: false, value: "" };
+}
+
+async function dispatchSelectAll(target) {
+  await debuggerSendCommand(target, "Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: "Control",
+    code: "ControlLeft",
+    windowsVirtualKeyCode: 17,
+    nativeVirtualKeyCode: 17,
+    modifiers: 2
+  });
+  await debuggerSendCommand(target, "Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key: "a",
+    code: "KeyA",
+    windowsVirtualKeyCode: 65,
+    nativeVirtualKeyCode: 65,
+    modifiers: 2,
+    commands: ["selectAll"]
+  });
+  await debuggerSendCommand(target, "Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "a",
+    code: "KeyA",
+    windowsVirtualKeyCode: 65,
+    nativeVirtualKeyCode: 65,
+    modifiers: 2
+  });
+  await debuggerSendCommand(target, "Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Control",
+    code: "ControlLeft",
+    windowsVirtualKeyCode: 17,
+    nativeVirtualKeyCode: 17
+  });
+}
+
+async function dispatchBackspace(target) {
+  await debuggerSendCommand(target, "Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key: "Backspace",
+    code: "Backspace",
+    windowsVirtualKeyCode: 8,
+    nativeVirtualKeyCode: 8
+  });
+  await debuggerSendCommand(target, "Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Backspace",
+    code: "Backspace",
+    windowsVirtualKeyCode: 8,
+    nativeVirtualKeyCode: 8
+  });
+}
+
+async function replaceEditableText(target, objectId, text) {
+  const editable = await inspectEditableTarget(target, objectId, true);
+  if (!editable.editable) {
+    throw new Error("Screenshot typing target is not an editable text field.");
+  }
+  await dispatchSelectAll(target);
+  await dispatchBackspace(target);
+  await debuggerSendCommand(target, "Input.insertText", { text });
+  await delay(75);
+  return inspectEditableTarget(target, objectId);
+}
+
+async function dispatchEnter(target) {
+  await debuggerSendCommand(target, "Input.dispatchKeyEvent", {
+    type: "rawKeyDown",
+    key: "Enter",
+    code: "Enter",
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+    text: "\r",
+    unmodifiedText: "\r"
+  });
+  await debuggerSendCommand(target, "Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Enter",
+    code: "Enter",
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13
+  });
+}
+
+async function runScreenshotAction(action) {
+  const tab = await getActiveTab();
+  if (!tab?.id) return { error: "No active tab found." };
+  const target = { tabId: tab.id };
+  const point = action.type === "scroll" ? null : pointActionCoordinates(action, tab);
+  let attached = false;
+  let objectId = "";
+
+  try {
+    await debuggerAttach(target, "1.3");
+    attached = true;
+
+    if (action.type === "scroll") {
+      await debuggerSendCommand(target, "Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x: Math.round((Number(tab.width) || 1) / 2),
+        y: Math.round((Number(tab.height) || 1) / 2),
+        deltaX: 0,
+        deltaY: action.direction === "up"
+          ? -Math.abs(Number(action.pixels) || 700)
+          : Math.abs(Number(action.pixels) || 700)
+      });
+      return { ok: true, result: "scrolled" };
+    }
+
+    const inspected = await inspectCoordinateTarget(target, point);
+    if (coordinateTargetIsBlocked(inspected.markup, Boolean(action.allowSubmit))) {
+      return { error: "Blocked a screenshot action targeting a sensitive, high-risk, or unrequested submit control." };
+    }
+
+    await debuggerSendCommand(target, "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: point.x,
+      y: point.y,
+      button: "left",
+      clickCount: 1
+    });
+    await debuggerSendCommand(target, "Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: point.x,
+      y: point.y,
+      button: "left",
+      clickCount: 1
+    });
+
+    if (action.type === "typePoint") {
+      if (action.submit && !action.allowSubmit) {
+        return { error: "Blocked an unrequested submit action." };
+      }
+      objectId = await resolveNodeObject(target, inspected.backendNodeId);
+      if (!objectId) return { error: "Could not resolve the screenshot typing target." };
+
+      const expectedText = String(action.text || "");
+      let inspectedValue = await replaceEditableText(target, objectId, expectedText);
+      if (inspectedValue.value !== expectedText) {
+        inspectedValue = await replaceEditableText(target, objectId, expectedText);
+      }
+      if (inspectedValue.value !== expectedText) {
+        return { error: "Could not verify the replacement text after two attempts." };
+      }
+      if (action.submit) await dispatchEnter(target);
+
+      return {
+        ok: true,
+        result: "replaced text at screenshot target",
+        verified: true,
+        submitted: Boolean(action.submit)
+      };
+    }
+
+    return {
+      ok: true,
+      result: "clicked screenshot target"
+    };
+  } catch (error) {
+    return { error: `Could not run screenshot action: ${error.message}` };
+  } finally {
+    if (objectId) {
+      await debuggerSendCommand(target, "Runtime.releaseObject", { objectId }).catch(() => {});
+    }
+    if (attached) await debuggerDetach(target);
   }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type === "GET_DEEP_PAGE_CONTEXT") {
-    collectDeepPageContext({
-      includeScreenshot: Boolean(message.includeScreenshot),
-      includeAccessibility: message.includeAccessibility !== false
-    })
+    const collector = message.contextMode === "screenshot"
+      ? collectScreenshotPage
+      : collectDomPage;
+    collector()
       .then(sendResponse)
-      .catch(error => sendResponse({ error: error.message || "Could not collect page context." }));
+      .catch(error => sendResponse({ error: error.message || "Could not read the current page." }));
     return true;
   }
 
   if (message?.type === "RUN_PAGE_ACTION") {
-    runActionInFrame({ action: message.action, collection: Boolean(message.collection) })
+    const domActionTypes = new Set([
+      "click",
+      "replaceText",
+      "selectOption",
+      "setChecked",
+      "submit",
+      "read"
+    ]);
+    const runner = domActionTypes.has(String(message.action?.type || ""))
+      ? runDomAction
+      : String(message.action?.contextMode || "") === "dom" && message.action?.type === "scroll"
+        ? runDomAction
+        : runScreenshotAction;
+    runner(message.action || {})
       .then(sendResponse)
       .catch(error => sendResponse({ error: error.message || "Could not run page action." }));
     return true;

@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Chrome AI Agent",
-  "version": "0.2.0",
-  "description": "A browser AI agent that can read the current page and run approved task batches.",
+  "version": "0.3.0",
+  "description": "A chat-first browser AI agent that can understand and act on the current page.",
   "minimum_chrome_version": "125",
   "permissions": [
     "activeTab",
     "debugger",
     "scripting",
     "sidePanel",
+    "storage",
     "tabs",
     "webNavigation"
   ],

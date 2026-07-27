@@ -1,6 +1,6 @@
 # Chrome AI Agent
 
-A local MVP Chrome extension that opens in the Chrome side panel, reads the current page with deep browser context, streams replies from a local AI backend, and runs approved task batches.
+A local MVP Chrome extension that opens in the Chrome side panel, reads the current page with deep browser context, streams replies from a local AI backend, and runs validated task batches.
 
 ## Features
 
@@ -17,14 +17,14 @@ A local MVP Chrome extension that opens in the Chrome side panel, reads the curr
 - Supports experimental OpenAI sign-in mode through local Codex CLI
 - Supports self-hosted DeepSeek-R1 through Ollama
 - Supports self-hosted gpt-oss-20b through Ollama
-- Supports text file attachments from the side-panel composer
+- Supports complete Markdown playbooks up to 30,000 characters and bounded context from other attachments
 - Supports playbook-driven Collection Mode for longer website extraction runs
 - Exports collected rows as Markdown
 - Proposes click/type/submit/extract actions
 - Shows `safe`, `caution`, and `blocked` risk labels for proposed actions
-- Asks permission once per task/action batch
+- Runs validated ordinary actions without approval prompts
 - Provides a global **Stop** button for streaming requests, action batches, and collection runs
-- Allows ordinary form submit when the user explicitly asks for submit
+- Runs task-required ordinary form submissions, including Find/Search, automatically
 - Blocks password, OTP, card, payment, purchase, transfer, crypto, account deletion, and destructive actions
 - No domain allowlist; uses `<all_urls>` for all normal websites
 
@@ -85,7 +85,7 @@ Then use:
 ```env
 RUNTIME_PROVIDER=openai_signin_codex
 CODEX_CLI_COMMAND=codex
-CODEX_MODEL=gpt-5.5
+CODEX_MODEL=gpt-5.6-sol
 ```
 
 For DeepSeek-R1 through Ollama:
@@ -174,15 +174,15 @@ Use **Stop** to cancel an in-flight streaming request, stop before the next acti
 
 Collection Mode is for longer website navigation and extraction workflows. Enter a collection task, optionally provide comma-separated fields, and optionally paste or upload a Markdown playbook with site-specific instructions. The default limits are 250 planning steps, 500 rows, 100 visited URLs, 10 no-progress steps, and 30 minutes.
 
-The run asks permission once when you press **Start Collection**. It then loops through deep page snapshots, backend planning, validated browser actions, and row capture until it finishes, reaches a limit, is blocked by safety validation, or you press **Stop**. By default it pauses after the first captured record so you can review it before continuing.
+The run starts when you press **Start Collection** and automatically executes validated ordinary actions. It loops through deep page snapshots, backend planning, browser actions, and row capture until it finishes, reaches a limit, is blocked by safety validation, or you press **Stop**. By default it pauses after the first captured record so you can review it before continuing.
 
 Collection snapshots include accessible frames, chunked text, interactive elements, form values, and accessibility context. If **Screenshot** is enabled, collection steps also include opt-in visible-tab screenshot context for API-key providers.
 
 Use **Download .md** to export the collected rows, warnings, run summary, and source URLs as a Markdown file. Collection Mode is Markdown-first; Excel writing is not implemented in this version.
 
-## Permission behavior
+## Action behavior
 
-The extension shows the proposed action batch with risk labels. The user clicks **Grant Permission and Run Batch** once. After that, the extension runs the validated executable actions without asking again for every individual click/type/submit action.
+The extension runs validated ordinary click, type, and submit actions automatically. It does not ask for action-batch approval.
 
 Risk labels:
 
@@ -190,11 +190,9 @@ Risk labels:
 - `caution`: executable action that may change page state, such as typing or ordinary submit.
 - `blocked`: shown with a reason, but not executable.
 
-The permission resets when the user starts a new task.
-
 ## Submit behavior
 
-The agent may submit ordinary forms when the user explicitly asks it to submit/send/post/search/confirm.
+The agent automatically submits task-required ordinary forms, including Find/Search, unless the user explicitly prohibits submission.
 
 The agent should not submit payments, purchases, transfers, crypto actions, account deletion, or destructive actions.
 

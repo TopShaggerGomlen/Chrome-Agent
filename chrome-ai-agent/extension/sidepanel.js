@@ -1,214 +1,91 @@
-const providerSelect = document.getElementById("provider");
-const modelInput = document.getElementById("model");
-const baseUrlField = document.getElementById("baseUrlField");
-const baseUrlInput = document.getElementById("baseUrl");
-const apiKeyInput = document.getElementById("apiKey");
-const saveSettingsBtn = document.getElementById("saveSettingsBtn");
-const settingsStatus = document.getElementById("settingsStatus");
-const backendStatus = document.getElementById("backendStatus");
-const codexSigninPanel = document.getElementById("codexSigninPanel");
-const codexLoginBtn = document.getElementById("codexLoginBtn");
-const codexCheckBtn = document.getElementById("codexCheckBtn");
-const codexSigninStatus = document.getElementById("codexSigninStatus");
-const providerDisclosure = document.getElementById("providerDisclosure");
-const settingsToggleBtn = document.getElementById("settingsToggleBtn");
-const apiKeyToggleBtn = document.getElementById("apiKeyToggleBtn");
-const agentStateTitle = document.getElementById("agentStateTitle");
-const activityTimeline = document.getElementById("activityTimeline");
+const API_BASE = "http://localhost:3000";
+const CHAT_STORAGE_KEY = "chromeAgentCurrentChatV1";
+const MEMORY_STORAGE_KEY = "chromeAgentCurrentMemoryV1";
+const MAX_MESSAGES = 200;
+const MAX_HISTORY_MESSAGES = 100;
+const MAX_ATTACHMENTS = 5;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_TOTAL_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_TEXT_ATTACHMENT_CHARS = 120000;
+const MAX_WORKBOOK_CONTEXT_CHARS = 100000;
+const MAX_DOCUMENT_CONTEXT_CHARS = 120000;
+const MAX_AUTONOMOUS_STEPS = 40;
+const MAX_CONSECUTIVE_STALLED_PLANS = 3;
+const {
+  isRepeatedTypePoint,
+  typePointFingerprint
+} = globalThis.ChromeAgentActionUtils;
+const {
+  classifyActionResult,
+  isScreenshotRequest,
+  nextContextMode,
+  pageNeedsScreenshot,
+  shouldRetryIncompletePlan
+} = globalThis.ChromeAgentLoopUtils;
+const {
+  mergeAgentMemory,
+  selectConversationAttachments
+} = globalThis.ChromeAgentMemoryUtils;
+const {
+  CODEX_SIGNIN_DEFAULT_MODEL,
+  CODEX_SIGNIN_MODELS,
+  CODEX_SIGNIN_PROVIDER,
+  defaultModelForProvider
+} = globalThis.ChromeAgentProviderModelUtils;
 
+const messagesElement = document.getElementById("messages");
+const conversationElement = document.getElementById("conversation");
+const liveStatusElement = document.getElementById("liveStatus");
 const taskInput = document.getElementById("task");
 const askBtn = document.getElementById("askBtn");
-const refreshBtn = document.getElementById("refreshBtn");
-const runBatchBtn = document.getElementById("runBatchBtn");
 const stopBtn = document.getElementById("stopBtn");
 const clearBtn = document.getElementById("clearBtn");
 const attachFileBtn = document.getElementById("attachFileBtn");
 const fileInput = document.getElementById("fileInput");
-const includeScreenshotInput = document.getElementById("includeScreenshot");
 const attachmentTray = document.getElementById("attachmentTray");
-const responseBox = document.getElementById("response");
-const actionsBox = document.getElementById("actions");
-const collectionTaskInput = document.getElementById("collectionTask");
-const collectionFieldsInput = document.getElementById("collectionFields");
-const collectionPlaybookInput = document.getElementById("collectionPlaybook");
-const collectionPlaybookBtn = document.getElementById("collectionPlaybookBtn");
-const collectionPlaybookFile = document.getElementById("collectionPlaybookFile");
-const limitStepsInput = document.getElementById("limitSteps");
-const limitRowsInput = document.getElementById("limitRows");
-const limitUrlsInput = document.getElementById("limitUrls");
-const limitNoProgressInput = document.getElementById("limitNoProgress");
-const limitRuntimeInput = document.getElementById("limitRuntime");
-const reviewFirstRecordInput = document.getElementById("reviewFirstRecord");
-const collectionStartBtn = document.getElementById("collectionStartBtn");
-const collectionStopBtn = document.getElementById("collectionStopBtn");
-const collectionApproveBtn = document.getElementById("collectionApproveBtn");
-const collectionDownloadBtn = document.getElementById("collectionDownloadBtn");
-const collectionClearBtn = document.getElementById("collectionClearBtn");
-const collectionStatus = document.getElementById("collectionStatus");
-const collectionRowsPreview = document.getElementById("collectionRowsPreview");
-const collectionLog = document.getElementById("collectionLog");
-const metricSteps = document.getElementById("metricSteps");
-const metricRows = document.getElementById("metricRows");
-const metricUrls = document.getElementById("metricUrls");
-const metricElapsed = document.getElementById("metricElapsed");
-const metricCurrentUrl = document.getElementById("metricCurrentUrl");
-const metricLastAction = document.getElementById("metricLastAction");
+const backendStatus = document.getElementById("backendStatus");
+const modelPopover = document.getElementById("modelPopover");
+const settingsToggleBtn = document.getElementById("settingsToggleBtn");
+const modelMenuLabel = document.getElementById("modelMenuLabel");
+const providerSelect = document.getElementById("provider");
+const modelFieldLabel = document.getElementById("modelFieldLabel");
+const modelInput = document.getElementById("model");
+const codexModelSelect = document.getElementById("codexModel");
+const baseUrlField = document.getElementById("baseUrlField");
+const baseUrlInput = document.getElementById("baseUrl");
+const apiKeyInput = document.getElementById("apiKey");
+const apiKeyToggleBtn = document.getElementById("apiKeyToggleBtn");
+const saveSettingsBtn = document.getElementById("saveSettingsBtn");
+const settingsStatus = document.getElementById("settingsStatus");
+const codexSigninPanel = document.getElementById("codexSigninPanel");
+const codexLoginBtn = document.getElementById("codexLoginBtn");
+const codexCheckBtn = document.getElementById("codexCheckBtn");
+const codexSigninStatus = document.getElementById("codexSigninStatus");
+const ollamaSetupPanel = document.getElementById("ollamaSetupPanel");
+const ollamaSetupStatus = document.getElementById("ollamaSetupStatus");
+const ollamaProgress = document.getElementById("ollamaProgress");
+const ollamaInstallBtn = document.getElementById("ollamaInstallBtn");
+const ollamaCheckBtn = document.getElementById("ollamaCheckBtn");
+const ollamaPullBtn = document.getElementById("ollamaPullBtn");
+const ollamaCancelBtn = document.getElementById("ollamaCancelBtn");
 
-const API_BASE = "http://localhost:3000";
-const MAX_ATTACHMENTS = 5;
-const MAX_ATTACHMENT_BYTES = 512 * 1024;
-const MAX_ATTACHMENT_CHARS = 12000;
-const MAX_TOTAL_ATTACHMENT_CHARS = 30000;
-const ACTIVITY_LIMIT = 8;
-
-let pendingActions = [];
-let executedActions = [];
-let latestPageData = null;
-let taskPermissionGranted = false;
-let codexSigninPollTimer = null;
-let attachedFiles = [];
-let nextAttachmentId = 1;
-let collectionPlaybookName = "";
-let collectionRun = createEmptyCollectionRun();
+let messages = [];
+let pendingAttachments = [];
+let agentMemory = "";
 let activeAbortController = null;
-let batchRunning = false;
+let actionRunStopped = false;
+let codexSigninPollTimer = null;
+let ollamaPullAbortController = null;
+let busy = false;
 
-function setBusy(isBusy) {
-  document.body.classList.toggle("is-busy", isBusy);
-  document.body.setAttribute("aria-busy", String(isBusy));
-  askBtn.disabled = isBusy;
-  refreshBtn.disabled = isBusy;
-  runBatchBtn.disabled = isBusy || !executableActions(pendingActions).length;
-  saveSettingsBtn.disabled = isBusy;
-  codexLoginBtn.disabled = isBusy;
-  codexCheckBtn.disabled = isBusy;
-  attachFileBtn.disabled = isBusy;
-  if (baseUrlInput) baseUrlInput.disabled = isBusy;
-  if (settingsToggleBtn) settingsToggleBtn.disabled = isBusy;
-  if (apiKeyToggleBtn) apiKeyToggleBtn.disabled = isBusy;
-  stopBtn.disabled = !isBusy && !collectionRun.running && !batchRunning;
+function uniqueId(prefix = "item") {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function appendResponse(text) {
-  responseBox.textContent += `\n\n${text}`;
-  updateAgentStateFromMessage(text);
-
-  const clean = String(text || "").trim();
-  if (clean.startsWith("Action result:")) {
-    recordActivity("Action result received", clean.includes("\"error\"") ? "danger" : "success");
-  } else if (clean) {
-    recordActivity(clean);
-  }
-}
-
-function setStatusLine(element, text, tone = "") {
-  element.textContent = text;
-  element.classList.remove("success", "danger");
-
-  if (tone) {
-    element.classList.add(tone);
-  }
-
-  if (element === settingsStatus || element === codexSigninStatus || element === collectionStatus) {
-    updateAgentStateFromMessage(text);
-  }
-}
-
-function setBackendStatus(isConnected, text) {
-  backendStatus.textContent = text;
-  backendStatus.classList.toggle("connected", isConnected);
-  backendStatus.classList.toggle("offline", !isConnected);
-  backendStatus.title = isConnected ? "Local backend is reachable." : "Local backend is not reachable.";
-  recordActivity(isConnected ? "Backend connected" : "Backend offline", isConnected ? "success" : "danger");
-}
-
-function setAgentState(label, tone = "") {
-  if (!agentStateTitle) return;
-
-  agentStateTitle.textContent = label;
-  agentStateTitle.classList.remove("is-error", "is-success");
-
-  if (tone === "danger") {
-    agentStateTitle.classList.add("is-error");
-  } else if (tone === "success") {
-    agentStateTitle.classList.add("is-success");
-  }
-}
-
-function activityTimestamp() {
-  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
-
-function activityToneFromMessage(message, fallback = "") {
-  const text = String(message || "").toLowerCase();
-
-  if (fallback) return fallback;
-  if (text.includes("error") || text.includes("failed") || text.includes("could not") || text.includes("stopped")) return "danger";
-  if (text.includes("complete") || text.includes("success") || text.includes("saved")) return "success";
-  if (text.includes("reading") || text.includes("thinking") || text.includes("planning") || text.includes("running")) return "active";
-  return "";
-}
-
-function recordActivity(message, tone = "") {
-  if (!activityTimeline) return;
-
-  const clean = String(message || "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 160);
-
-  if (!clean) return;
-
-  const lastEntry = activityTimeline.lastElementChild?.querySelector(".activity-message")?.textContent || "";
-  if (lastEntry === clean) return;
-
-  const entry = document.createElement("li");
-  entry.className = `activity-entry ${activityToneFromMessage(clean, tone)}`.trim();
-
-  const node = document.createElement("span");
-  node.className = "activity-node";
-  node.setAttribute("aria-hidden", "true");
-
-  const time = document.createElement("span");
-  time.className = "activity-time";
-  time.textContent = activityTimestamp();
-
-  const copy = document.createElement("span");
-  copy.className = "activity-message";
-  copy.textContent = clean;
-
-  entry.appendChild(node);
-  entry.appendChild(time);
-  entry.appendChild(copy);
-  activityTimeline.appendChild(entry);
-
-  while (activityTimeline.children.length > ACTIVITY_LIMIT) {
-    activityTimeline.firstElementChild?.remove();
-  }
-
-  activityTimeline.scrollTop = activityTimeline.scrollHeight;
-}
-
-function updateAgentStateFromMessage(message) {
-  const text = String(message || "").toLowerCase();
-
-  if (!text) return;
-
-  if (text.includes("waiting for permission") || text.includes("permission granted")) {
-    setAgentState("Waiting for permission", "active");
-  } else if (text.includes("running action") || text.includes("running actions") || text.includes("action result")) {
-    setAgentState("Running browser action", "active");
-  } else if (text.includes("reading page") || text.includes("page read")) {
-    setAgentState("Reading page", "active");
-  } else if (text.includes("thinking") || text.includes("streaming") || text.includes("planning")) {
-    setAgentState("Thinking", "active");
-  } else if (text.includes("error") || text.includes("failed") || text.includes("could not")) {
-    setAgentState("Error", "danger");
-  } else if (text.includes("complete") || text.includes("success") || text.includes("saved")) {
-    setAgentState("Completed", "success");
-  } else if (text.includes("ready")) {
-    setAgentState("Ready");
-  }
+function escapeFileName(name) {
+  return String(name || "file")
+    .replace(/[<>:\"/\\|?*\u0000-\u001f]/g, "_")
+    .slice(0, 180);
 }
 
 function formatBytes(bytes) {
@@ -218,1348 +95,1282 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function totalAttachmentChars() {
-  return attachedFiles.reduce((sum, file) => sum + file.content.length, 0);
+function setBusy(nextBusy) {
+  busy = Boolean(nextBusy);
+  document.body.classList.toggle("is-busy", busy);
+  askBtn.disabled = busy || !taskInput.value.trim();
+  attachFileBtn.disabled = busy;
+  settingsToggleBtn.disabled = busy;
+  stopBtn.disabled = !busy;
+  taskInput.disabled = busy;
 }
 
-function isLikelyText(value) {
-  if (!value) return true;
-
-  const sample = value.slice(0, 2048);
-  if (sample.includes("\u0000")) return false;
-
-  const controlChars = sample.match(/[\u0001-\u0008\u000b\u000c\u000e-\u001f]/g) || [];
-  return controlChars.length / sample.length < 0.04;
+function setLiveStatus(text = "", active = false) {
+  liveStatusElement.textContent = text;
+  liveStatusElement.classList.toggle("active", Boolean(active && text));
+  if (text) scrollConversation();
 }
 
-function renderAttachments() {
+function setBackendConnected(connected) {
+  backendStatus.classList.toggle("offline", !connected);
+  backendStatus.setAttribute("aria-label", connected ? "Backend connected" : "Backend offline");
+}
+
+function scrollConversation() {
+  requestAnimationFrame(() => {
+    conversationElement.scrollTop = conversationElement.scrollHeight;
+  });
+}
+
+function createInlineContent(text) {
+  const fragment = document.createDocumentFragment();
+  const source = String(text || "");
+  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^)\s]+\))/g;
+  let index = 0;
+
+  for (const match of source.matchAll(pattern)) {
+    if (match.index > index) fragment.append(document.createTextNode(source.slice(index, match.index)));
+    const token = match[0];
+
+    if (token.startsWith("`")) {
+      const code = document.createElement("code");
+      code.textContent = token.slice(1, -1);
+      fragment.append(code);
+    } else if (token.startsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.textContent = token.slice(2, -2);
+      fragment.append(strong);
+    } else {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
+      const link = document.createElement("a");
+      link.textContent = linkMatch?.[1] || token;
+      link.href = linkMatch?.[2] || "#";
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      fragment.append(link);
+    }
+
+    index = match.index + token.length;
+  }
+
+  if (index < source.length) fragment.append(document.createTextNode(source.slice(index)));
+  return fragment;
+}
+
+function renderMarkdown(target, markdown) {
+  target.textContent = "";
+  const lines = String(markdown || "").replace(/\r\n/g, "\n").split("\n");
+  let paragraph = [];
+  let list = null;
+  let codeLines = null;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    const p = document.createElement("p");
+    p.append(createInlineContent(paragraph.join(" ")));
+    target.append(p);
+    paragraph = [];
+  };
+
+  const flushList = () => {
+    if (!list) return;
+    target.append(list);
+    list = null;
+  };
+
+  const flushCode = () => {
+    if (!codeLines) return;
+    const pre = document.createElement("pre");
+    const code = document.createElement("code");
+    code.textContent = codeLines.join("\n");
+    pre.append(code);
+    target.append(pre);
+    codeLines = null;
+  };
+
+  for (const line of lines) {
+    if (line.startsWith("```")) {
+      flushParagraph();
+      flushList();
+      if (codeLines) flushCode();
+      else codeLines = [];
+      continue;
+    }
+
+    if (codeLines) {
+      codeLines.push(line);
+      continue;
+    }
+
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    const ordered = line.match(/^\s*\d+\.\s+(.+)$/);
+    const unordered = line.match(/^\s*[-*]\s+(.+)$/);
+
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const h = document.createElement(`h${heading[1].length + 1}`);
+      h.append(createInlineContent(heading[2]));
+      target.append(h);
+    } else if (ordered || unordered) {
+      flushParagraph();
+      const tag = ordered ? "ol" : "ul";
+      if (!list || list.tagName.toLowerCase() !== tag) {
+        flushList();
+        list = document.createElement(tag);
+      }
+      const item = document.createElement("li");
+      item.append(createInlineContent((ordered || unordered)[1]));
+      list.append(item);
+    } else if (!line.trim()) {
+      flushParagraph();
+      flushList();
+    } else {
+      paragraph.push(line.trim());
+    }
+  }
+
+  flushParagraph();
+  flushList();
+  flushCode();
+}
+
+function messageAttachmentLink(attachment) {
+  const link = document.createElement("a");
+  link.className = "file-link";
+  link.href = "#";
+  link.textContent = attachment.name;
+  link.addEventListener("click", async event => {
+    event.preventDefault();
+    const blob = await getStoredBlob(attachment.blobId);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const download = document.createElement("a");
+    download.href = url;
+    download.download = escapeFileName(attachment.name);
+    download.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  return link;
+}
+
+function renderMessage(message) {
+  const article = document.createElement("article");
+  article.className = `message ${message.role === "user" ? "user-message" : "assistant-message"}`;
+  article.dataset.messageId = message.id;
+
+  const content = document.createElement("div");
+  content.className = "message-content";
+  if (message.role === "assistant") renderMarkdown(content, message.content);
+  else content.textContent = message.content;
+  article.append(content);
+
+  if (Array.isArray(message.attachments) && message.attachments.length) {
+    const files = document.createElement("div");
+    files.className = "message-files";
+    for (const attachment of message.attachments) files.append(messageAttachmentLink(attachment));
+    article.append(files);
+  }
+
+  return article;
+}
+
+function renderMessages() {
+  messagesElement.textContent = "";
+  if (!messages.length) {
+    messagesElement.append(renderMessage({
+      id: "welcome",
+      role: "assistant",
+      content: "How can I help with this page?"
+    }));
+  } else {
+    for (const message of messages) messagesElement.append(renderMessage(message));
+  }
+  scrollConversation();
+}
+
+function updateMessage(id, content) {
+  const message = messages.find(item => item.id === id);
+  if (!message) return;
+  message.content = content;
+  const existing = messagesElement.querySelector(`[data-message-id="${CSS.escape(id)}"] .message-content`);
+  if (existing) renderMarkdown(existing, content);
+  scrollConversation();
+}
+
+async function persistChat() {
+  const serializable = messages.slice(-MAX_MESSAGES).map(message => ({
+    id: message.id,
+    role: message.role,
+    content: message.content,
+    createdAt: message.createdAt,
+    attachments: (message.attachments || []).map(({ blobId, name, type, size, kind, context, sheets, truncated }) => ({
+      blobId, name, type, size, kind, context, sheets, truncated
+    }))
+  }));
+  await chrome.storage.local.set({
+    [CHAT_STORAGE_KEY]: serializable,
+    [MEMORY_STORAGE_KEY]: agentMemory
+  });
+}
+
+async function restoreChat() {
+  const stored = await chrome.storage.local.get([CHAT_STORAGE_KEY, MEMORY_STORAGE_KEY]);
+  messages = Array.isArray(stored[CHAT_STORAGE_KEY]) ? stored[CHAT_STORAGE_KEY].slice(-MAX_MESSAGES) : [];
+  agentMemory = mergeAgentMemory("", stored[MEMORY_STORAGE_KEY]);
+  renderMessages();
+}
+
+function openBlobDatabase() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("chromeAgentFiles", 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains("blobs")) request.result.createObjectStore("blobs");
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function storedBlobOperation(mode, id, value) {
+  const database = await openBlobDatabase();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction("blobs", mode);
+    const store = transaction.objectStore("blobs");
+    const request = value === undefined ? store.get(id) : store.put(value, id);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+    transaction.oncomplete = () => database.close();
+  });
+}
+
+function storeBlob(id, blob) {
+  return storedBlobOperation("readwrite", id, blob);
+}
+
+function getStoredBlob(id) {
+  return storedBlobOperation("readonly", id);
+}
+
+async function deleteStoredBlob(id) {
+  const database = await openBlobDatabase();
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction("blobs", "readwrite");
+    transaction.objectStore("blobs").delete(id);
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error);
+  });
+  database.close();
+}
+
+async function clearStoredBlobs() {
+  const database = await openBlobDatabase();
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction("blobs", "readwrite");
+    transaction.objectStore("blobs").clear();
+    transaction.oncomplete = resolve;
+    transaction.onerror = () => reject(transaction.error);
+  });
+  database.close();
+}
+
+function attachmentKind(file) {
+  if (file.type.startsWith("image/")) return "image";
+  if (/\.(xlsx)$/i.test(file.name)) return "workbook";
+  if (/\.(docx|pptx|pdf)$/i.test(file.name)) return "document";
+  return "text";
+}
+
+function renderPendingAttachments() {
   attachmentTray.textContent = "";
-  attachmentTray.classList.toggle("has-files", attachedFiles.length > 0);
+  attachmentTray.classList.toggle("has-files", pendingAttachments.length > 0);
 
-  for (const file of attachedFiles) {
+  for (const attachment of pendingAttachments) {
     const chip = document.createElement("div");
     chip.className = "file-chip";
 
     const name = document.createElement("span");
     name.className = "file-chip-name";
-    name.textContent = file.name;
+    name.textContent = attachment.name;
+    name.title = `${attachment.name} · ${formatBytes(attachment.size)}`;
 
-    const meta = document.createElement("span");
-    meta.className = "file-chip-meta";
-    meta.textContent = file.truncated ? `${formatBytes(file.size)} truncated` : formatBytes(file.size);
-
-    const removeBtn = document.createElement("button");
-    removeBtn.type = "button";
-    removeBtn.textContent = "x";
-    removeBtn.title = `Remove ${file.name}`;
-    removeBtn.setAttribute("aria-label", `Remove ${file.name}`);
-    removeBtn.addEventListener("click", () => {
-      attachedFiles = attachedFiles.filter(item => item.id !== file.id);
-      renderAttachments();
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `Remove ${attachment.name}`);
+    remove.addEventListener("click", async () => {
+      pendingAttachments = pendingAttachments.filter(item => item.blobId !== attachment.blobId);
+      await deleteStoredBlob(attachment.blobId);
+      renderPendingAttachments();
     });
 
-    chip.appendChild(name);
-    chip.appendChild(meta);
-    chip.appendChild(removeBtn);
-    attachmentTray.appendChild(chip);
+    chip.append(name, remove);
+    attachmentTray.append(chip);
   }
 }
 
-async function readAttachment(file) {
-  const availableChars = MAX_TOTAL_ATTACHMENT_CHARS - totalAttachmentChars();
+async function addFiles(fileList) {
+  const selected = Array.from(fileList || []);
+  let totalBytes = pendingAttachments.reduce((sum, file) => sum + file.size, 0);
 
-  if (availableChars <= 0) {
-    return { error: "Attachment text limit reached." };
-  }
-
-  const sliced = file.slice(0, MAX_ATTACHMENT_BYTES);
-  const rawText = await sliced.text();
-  const normalizedText = rawText.replace(/\r\n/g, "\n");
-
-  if (!isLikelyText(normalizedText)) {
-    return { error: `${file.name} does not look like a text file.` };
-  }
-
-  const charLimit = Math.min(MAX_ATTACHMENT_CHARS, availableChars);
-  const content = normalizedText.slice(0, charLimit);
-
-  return {
-    id: nextAttachmentId++,
-    name: file.name,
-    type: file.type || "text/plain",
-    size: file.size,
-    content,
-    truncated: file.size > MAX_ATTACHMENT_BYTES || normalizedText.length > content.length
-  };
-}
-
-async function addAttachments(fileList) {
-  const files = Array.from(fileList || []);
-  const skipped = [];
-
-  for (const file of files) {
-    if (attachedFiles.length >= MAX_ATTACHMENTS) {
-      skipped.push(`Only ${MAX_ATTACHMENTS} files can be attached.`);
+  for (const file of selected) {
+    if (pendingAttachments.length >= MAX_ATTACHMENTS) {
+      setLiveStatus(`You can attach up to ${MAX_ATTACHMENTS} files.`, false);
       break;
     }
-
-    try {
-      const attachment = await readAttachment(file);
-
-      if (attachment.error) {
-        skipped.push(attachment.error);
-      } else {
-        attachedFiles.push(attachment);
-      }
-    } catch (error) {
-      skipped.push(`Could not read ${file.name}: ${error.message}`);
-    }
-  }
-
-  renderAttachments();
-
-  if (skipped.length) {
-    appendResponse(`Attachment notice:\n${skipped.join("\n")}`);
-  }
-}
-
-function agentAttachments() {
-  return attachedFiles.map(file => ({
-    name: file.name,
-    type: file.type,
-    size: file.size,
-    content: file.content,
-    truncated: file.truncated
-  }));
-}
-
-function actionRiskLabel(action) {
-  return String(action?.riskLabel || action?.risk || "safe").toLowerCase();
-}
-
-function actionRiskReasons(action) {
-  if (Array.isArray(action?.riskReasons)) return action.riskReasons.filter(Boolean);
-  if (action?.reason) return [action.reason];
-  if (action?.riskReason) return [action.riskReason];
-  return [];
-}
-
-function normalizeActionForDisplay(item) {
-  const action = item?.action && typeof item.action === "object" ? item.action : item;
-  const riskLabel = actionRiskLabel(item?.riskLabel ? item : action);
-  const reasons = [
-    ...actionRiskReasons(action),
-    ...actionRiskReasons(item)
-  ];
-
-  return {
-    ...action,
-    riskLabel: riskLabel === "blocked" || riskLabel === "caution" ? riskLabel : "safe",
-    riskReasons: Array.from(new Set(reasons.map(reason => String(reason || "").trim()).filter(Boolean)))
-  };
-}
-
-function executableActions(actions) {
-  return (actions || [])
-    .map(normalizeActionForDisplay)
-    .filter(action => action.riskLabel !== "blocked");
-}
-
-function createEmptyCollectionRun() {
-  return {
-    running: false,
-    pausedForReview: false,
-    stopRequested: false,
-    firstRecordReviewed: false,
-    startedAt: 0,
-    completedAt: 0,
-    task: "",
-    playbook: "",
-    playbookName: "",
-    fields: [],
-    rows: [],
-    rowKeys: new Set(),
-    warnings: [],
-    log: [],
-    steps: 0,
-    noProgressSteps: 0,
-    visitedUrls: new Set(),
-    currentUrl: "",
-    currentTitle: "",
-    lastAction: "-",
-    stopReason: ""
-  };
-}
-
-function collectionLimits() {
-  return {
-    maxSteps: Math.max(Number(limitStepsInput.value) || 250, 1),
-    maxRows: Math.max(Number(limitRowsInput.value) || 500, 1),
-    maxVisitedUrls: Math.max(Number(limitUrlsInput.value) || 100, 1),
-    maxNoProgressSteps: Math.max(Number(limitNoProgressInput.value) || 10, 1),
-    maxRuntimeMinutes: Math.max(Number(limitRuntimeInput.value) || 30, 1)
-  };
-}
-
-function collectionFieldList() {
-  return collectionFieldsInput.value
-    .split(",")
-    .map(field => field.trim())
-    .filter(Boolean);
-}
-
-function collectionElapsedMs() {
-  if (!collectionRun.startedAt) return 0;
-  const end = collectionRun.completedAt || Date.now();
-  return Math.max(end - collectionRun.startedAt, 0);
-}
-
-function formatElapsed(ms) {
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  return `${minutes}m ${rest}s`;
-}
-
-function addCollectionLog(message) {
-  const stamp = new Date().toLocaleTimeString();
-  collectionRun.log.unshift(`[${stamp}] ${message}`);
-  collectionRun.log = collectionRun.log.slice(0, 80);
-}
-
-function setCollectionStatus(text, tone = "") {
-  setStatusLine(collectionStatus, text, tone);
-  recordActivity(text, tone || (String(text).toLowerCase().includes("running") ? "active" : ""));
-}
-
-function setCollectionControls() {
-  collectionStartBtn.disabled = collectionRun.running || collectionRun.pausedForReview;
-  collectionStopBtn.disabled = !collectionRun.running;
-  collectionApproveBtn.style.display = collectionRun.pausedForReview ? "inline-block" : "none";
-  collectionDownloadBtn.disabled = collectionRun.rows.length === 0;
-  collectionPlaybookBtn.disabled = collectionRun.running;
-  collectionClearBtn.disabled = collectionRun.running;
-  stopBtn.disabled = !collectionRun.running && !activeAbortController && !batchRunning;
-}
-
-function rowKey(row) {
-  const entries = Object.entries(row || {})
-    .filter(([key]) => !["capturedAt", "confidence", "notes", "unresolvedFields"].includes(key))
-    .map(([key, value]) => [key, String(value || "").trim().toLowerCase()])
-    .sort(([a], [b]) => a.localeCompare(b));
-
-  return JSON.stringify(entries);
-}
-
-function mergeCollectionFields(fields) {
-  const current = new Set(collectionRun.fields);
-
-  for (const field of fields || []) {
-    const clean = String(field || "").trim();
-    if (clean) current.add(clean);
-  }
-
-  for (const row of collectionRun.rows) {
-    for (const key of Object.keys(row)) {
-      current.add(key);
-    }
-  }
-
-  collectionRun.fields = Array.from(current);
-}
-
-function mergeCollectionRows(rows) {
-  let added = 0;
-
-  for (const row of rows || []) {
-    if (!row || typeof row !== "object") continue;
-
-    const key = rowKey(row);
-    if (collectionRun.rowKeys.has(key)) continue;
-
-    collectionRun.rowKeys.add(key);
-    collectionRun.rows.push(row);
-    added += 1;
-  }
-
-  mergeCollectionFields([]);
-  return added;
-}
-
-function visibleCollectionFields() {
-  const preferred = collectionRun.fields.length
-    ? collectionRun.fields
-    : Array.from(new Set(collectionRun.rows.flatMap(row => Object.keys(row))));
-  const metadata = ["sourceUrl", "sourceTitle", "capturedAt", "confidence", "notes", "unresolvedFields"];
-  const ordered = [
-    ...preferred.filter(field => !metadata.includes(field)),
-    ...metadata.filter(field => preferred.includes(field) || collectionRun.rows.some(row => row[field]))
-  ];
-
-  return ordered.slice(0, 18);
-}
-
-function renderRowsPreview() {
-  if (!collectionRun.rows.length) {
-    collectionRowsPreview.style.display = "none";
-    collectionRowsPreview.textContent = "";
-    return;
-  }
-
-  const fields = visibleCollectionFields();
-  const table = document.createElement("table");
-  const thead = document.createElement("thead");
-  const tbody = document.createElement("tbody");
-  const headRow = document.createElement("tr");
-
-  for (const field of fields) {
-    const th = document.createElement("th");
-    th.textContent = field;
-    headRow.appendChild(th);
-  }
-
-  thead.appendChild(headRow);
-
-  for (const row of collectionRun.rows.slice(-30)) {
-    const tr = document.createElement("tr");
-
-    for (const field of fields) {
-      const td = document.createElement("td");
-      td.textContent = row[field] ?? "";
-      tr.appendChild(td);
-    }
-
-    tbody.appendChild(tr);
-  }
-
-  table.appendChild(thead);
-  table.appendChild(tbody);
-  collectionRowsPreview.textContent = "";
-  collectionRowsPreview.appendChild(table);
-  collectionRowsPreview.style.display = "block";
-}
-
-function renderCollectionRun() {
-  metricSteps.textContent = String(collectionRun.steps);
-  metricRows.textContent = String(collectionRun.rows.length);
-  metricUrls.textContent = String(collectionRun.visitedUrls.size);
-  metricElapsed.textContent = formatElapsed(collectionElapsedMs());
-  metricCurrentUrl.textContent = collectionRun.currentUrl || "-";
-  metricCurrentUrl.title = collectionRun.currentUrl || "";
-  metricLastAction.textContent = collectionRun.lastAction || "-";
-  collectionLog.textContent = collectionRun.log.length ? collectionRun.log.join("\n") : "No collection run yet.";
-  renderRowsPreview();
-  setCollectionControls();
-}
-
-async function readCollectionSnapshot() {
-  const result = await sendToBackground({
-    type: "GET_DEEP_PAGE_CONTEXT",
-    includeScreenshot: includeScreenshotInput.checked,
-    includeAccessibility: true
-  });
-
-  if (result.error) return result;
-
-  return {
-    tab: result.tab,
-    snapshot: {
-      ...result.page,
-      tab: result.tab
-    }
-  };
-}
-
-function collectionRunState() {
-  return {
-    steps: collectionRun.steps,
-    rows: collectionRun.rows.length,
-    visitedUrls: Array.from(collectionRun.visitedUrls).slice(-100),
-    noProgressSteps: collectionRun.noProgressSteps,
-    elapsedMs: collectionElapsedMs(),
-    currentUrl: collectionRun.currentUrl,
-    currentTitle: collectionRun.currentTitle,
-    firstRecordReviewed: collectionRun.firstRecordReviewed,
-    warnings: collectionRun.warnings.slice(-30),
-    lastAction: collectionRun.lastAction,
-    stopReason: collectionRun.stopReason
-  };
-}
-
-function limitStopReason(limits) {
-  if (collectionRun.steps >= limits.maxSteps) return "step_limit";
-  if (collectionRun.rows.length >= limits.maxRows) return "row_limit";
-  if (collectionRun.visitedUrls.size >= limits.maxVisitedUrls) return "url_limit";
-  if (collectionRun.noProgressSteps >= limits.maxNoProgressSteps) return "no_progress_limit";
-  if (collectionElapsedMs() >= limits.maxRuntimeMinutes * 60 * 1000) return "runtime_limit";
-  return "";
-}
-
-async function executeCollectionActions(tabId, actions) {
-  for (const action of actions || []) {
-    if (collectionRun.stopRequested) return false;
-
-    collectionRun.lastAction = action.type;
-    addCollectionLog(`Action: ${JSON.stringify(action)}`);
-    renderCollectionRun();
-
-    const result = await sendToBackground({
-      type: "RUN_PAGE_ACTION",
-      action,
-      collection: true
-    });
-
-    if (result?.error) {
-      collectionRun.warnings.push(result.error);
-      addCollectionLog(`Action blocked/failed: ${result.error}`);
-      renderCollectionRun();
-      return false;
-    }
-
-    await new Promise(resolve => setTimeout(resolve, action.type === "wait" ? 100 : 700));
-  }
-
-  return true;
-}
-
-async function runCollectionLoop() {
-  const limits = collectionLimits();
-  collectionRun.running = true;
-  collectionRun.pausedForReview = false;
-  setCollectionStatus("Collection running...");
-  renderCollectionRun();
-
-  while (collectionRun.running && !collectionRun.stopRequested) {
-    const limitReason = limitStopReason(limits);
-    if (limitReason) {
-      collectionRun.stopReason = limitReason;
-      break;
-    }
-
-    const observed = await readCollectionSnapshot();
-
-    if (observed.error) {
-      collectionRun.warnings.push(observed.error);
-      collectionRun.stopReason = "snapshot_failed";
-      break;
-    }
-
-    const { tab, snapshot } = observed;
-    collectionRun.currentUrl = snapshot.url || tab.url || "";
-    collectionRun.currentTitle = snapshot.title || tab.title || "";
-    if (collectionRun.currentUrl) collectionRun.visitedUrls.add(collectionRun.currentUrl);
-    addCollectionLog(`Observed ${collectionRun.currentTitle || collectionRun.currentUrl || "page"}`);
-    renderCollectionRun();
-
-    let data;
-
-    try {
-      data = await postJson(`${API_BASE}/collection/step`, {
-        task: collectionRun.task,
-        fields: collectionRun.fields,
-        playbook: collectionRun.playbook,
-        limits,
-        runState: collectionRunState(),
-        page: snapshot,
-        provider: providerSelect.value,
-        files: agentAttachments()
-      });
-    } catch (error) {
-      collectionRun.warnings.push(error.message);
-      collectionRun.stopReason = "backend_error";
-      break;
-    }
-
-    collectionRun.steps += 1;
-    const addedRows = mergeCollectionRows(data.rows);
-    mergeCollectionFields(data.fields);
-
-    for (const warning of data.warnings || []) {
-      collectionRun.warnings.push(warning);
-    }
-
-    if (data.reply) addCollectionLog(data.reply);
-    if (data.nextRecordHint) addCollectionLog(`Next: ${data.nextRecordHint}`);
-
-    const actions = Array.isArray(data.actions) ? data.actions : [];
-    const madeProgress = addedRows > 0 || actions.length > 0 || data.done;
-    collectionRun.noProgressSteps = madeProgress ? 0 : collectionRun.noProgressSteps + 1;
-
-    if (addedRows > 0) {
-      addCollectionLog(`Captured ${addedRows} row(s).`);
-    }
-
-    renderCollectionRun();
-
-    if (
-      reviewFirstRecordInput.checked &&
-      !collectionRun.firstRecordReviewed &&
-      collectionRun.rows.length > 0
-    ) {
-      collectionRun.running = false;
-      collectionRun.pausedForReview = true;
-      collectionRun.stopReason = "first_record_review";
-      setCollectionStatus("Paused for first-record review.", "success");
-      renderCollectionRun();
-      return;
-    }
-
-    if (data.done) {
-      collectionRun.stopReason = data.stopReason || "done";
-      break;
-    }
-
-    if (!actions.length) {
-      await new Promise(resolve => setTimeout(resolve, 600));
+    if (file.size > MAX_FILE_BYTES) {
+      setLiveStatus(`${file.name} is larger than 10 MB.`, false);
       continue;
     }
-
-    const actionOk = await executeCollectionActions(tab.id, actions);
-    if (!actionOk && collectionRun.warnings.length) {
-      collectionRun.noProgressSteps += 1;
-    }
-  }
-
-  collectionRun.running = false;
-  collectionRun.completedAt = Date.now();
-
-  if (collectionRun.stopRequested) {
-    collectionRun.stopReason = "stopped_by_user";
-    setCollectionStatus("Collection stopped.", "danger");
-  } else if (collectionRun.stopReason === "done") {
-    setCollectionStatus("Collection complete.", "success");
-  } else {
-    setCollectionStatus(`Collection stopped: ${collectionRun.stopReason || "finished"}.`);
-  }
-
-  renderCollectionRun();
-}
-
-function markdownEscape(value) {
-  return String(value ?? "")
-    .replace(/\r?\n/g, "<br>")
-    .replace(/\|/g, "\\|");
-}
-
-function collectionMarkdown() {
-  const fields = visibleCollectionFields();
-  const warnings = collectionRun.warnings.length
-    ? collectionRun.warnings.map(warning => `- ${warning}`).join("\n")
-    : "- None";
-  const sources = Array.from(collectionRun.visitedUrls)
-    .map(url => `- ${url}`)
-    .join("\n") || "- None";
-  const header = `| ${fields.map(markdownEscape).join(" | ")} |`;
-  const separator = `| ${fields.map(() => "---").join(" | ")} |`;
-  const rows = collectionRun.rows.map(row => `| ${fields.map(field => markdownEscape(row[field])).join(" | ")} |`);
-
-  return [
-    `# Chrome AI Agent Collection Export`,
-    "",
-    `- Task: ${collectionRun.task || "N/A"}`,
-    `- Playbook: ${collectionRun.playbookName || "N/A"}`,
-    `- Generated: ${new Date().toISOString()}`,
-    `- Steps: ${collectionRun.steps}`,
-    `- Rows: ${collectionRun.rows.length}`,
-    `- Visited URLs: ${collectionRun.visitedUrls.size}`,
-    `- Stop reason: ${collectionRun.stopReason || "N/A"}`,
-    "",
-    "## Warnings",
-    "",
-    warnings,
-    "",
-    "## Extracted Rows",
-    "",
-    fields.length ? [header, separator, ...rows].join("\n") : "No rows captured.",
-    "",
-    "## Sources",
-    "",
-    sources,
-    ""
-  ].join("\n");
-}
-
-function downloadCollectionMarkdown() {
-  const blob = new Blob([collectionMarkdown()], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-  a.href = url;
-  a.download = `chrome-ai-agent-collection-${timestamp}.md`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-function resetCollectionRun() {
-  collectionRun = createEmptyCollectionRun();
-  setCollectionStatus("Idle.");
-  renderCollectionRun();
-}
-
-function stopCurrentWork() {
-  if (activeAbortController) {
-    activeAbortController.abort();
-    activeAbortController = null;
-  }
-
-  if (collectionRun.running) {
-    collectionRun.stopRequested = true;
-    setCollectionStatus("Stopping after the current step...");
-  }
-
-  if (batchRunning || taskPermissionGranted) {
-    taskPermissionGranted = false;
-    batchRunning = false;
-    appendResponse("Stopping current action batch...");
-  }
-
-  setBusy(false);
-  renderCollectionRun();
-  renderActions();
-}
-
-function renderActions() {
-  if (!pendingActions.length) {
-    actionsBox.style.display = "none";
-    actionsBox.textContent = "";
-    runBatchBtn.style.display = "none";
-    return;
-  }
-
-  const displayActions = pendingActions.map(normalizeActionForDisplay);
-  const runnableCount = executableActions(displayActions).length;
-
-  actionsBox.style.display = "block";
-  actionsBox.innerHTML = "";
-
-  const header = document.createElement("div");
-  header.className = "actions-header";
-
-  const label = document.createElement("span");
-  label.textContent = "Action Queue";
-
-  const count = document.createElement("span");
-  count.className = "action-count";
-  count.textContent = `${runnableCount}/${displayActions.length} runnable`;
-
-  header.appendChild(label);
-  header.appendChild(count);
-  actionsBox.appendChild(header);
-
-  displayActions.forEach((action, index) => {
-    const div = document.createElement("div");
-    div.className = "action-card";
-
-    const title = document.createElement("div");
-    title.className = "action-title";
-
-    const step = document.createElement("span");
-    step.textContent = `Step ${index + 1}`;
-
-    const type = document.createElement("span");
-    type.className = "action-type";
-    type.textContent = action.type;
-
-    const risk = document.createElement("span");
-    risk.className = `risk-badge risk-${action.riskLabel}`;
-    risk.textContent = action.riskLabel;
-
-    const pre = document.createElement("pre");
-    pre.textContent = JSON.stringify(action, null, 2);
-
-    title.appendChild(step);
-    title.appendChild(type);
-    title.appendChild(risk);
-    div.appendChild(title);
-
-    if (action.riskReasons.length) {
-      const meta = document.createElement("div");
-      meta.className = "action-meta";
-      meta.textContent = action.riskReasons.join(" ");
-      div.appendChild(meta);
+    if (totalBytes + file.size > MAX_TOTAL_FILE_BYTES) {
+      setLiveStatus("Attachments are limited to 25 MB per message.", false);
+      break;
     }
 
-    div.appendChild(pre);
-    actionsBox.appendChild(div);
-  });
-
-  runBatchBtn.style.display = "inline-block";
-  runBatchBtn.disabled = !runnableCount || batchRunning;
-  runBatchBtn.textContent = runnableCount
-    ? `Grant Permission and Run Batch (${runnableCount})`
-    : "No Runnable Actions";
-}
-
-async function getActiveTab() {
-  const tabs = await chrome.tabs.query({
-    active: true,
-    currentWindow: true
-  });
-
-  return tabs[0];
-}
-
-async function sendToContentScript(tabId, message) {
-  try {
-    return await chrome.tabs.sendMessage(tabId, message);
-  } catch (error) {
-    return {
-      error: "Could not talk to the current page. Refresh the page, then try again. Some Chrome pages cannot be accessed by extensions."
+    const blobId = uniqueId("blob");
+    const attachment = {
+      blobId,
+      name: escapeFileName(file.name),
+      type: file.type || "application/octet-stream",
+      size: file.size,
+      kind: attachmentKind(file)
     };
+
+    try {
+      await storeBlob(blobId, file);
+      pendingAttachments.push(await inspectAttachment(file, attachment));
+      totalBytes += file.size;
+      setLiveStatus("");
+    } catch (error) {
+      await deleteStoredBlob(blobId).catch(() => {});
+      setLiveStatus(`I couldn’t attach ${attachment.name}: ${error.message}`, false);
+    }
   }
+
+  renderPendingAttachments();
+}
+
+function readAsDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function readAsBase64(blob) {
+  const dataUrl = await readAsDataUrl(blob);
+  return dataUrl.slice(dataUrl.indexOf(",") + 1);
+}
+
+async function inspectAttachment(file, attachment) {
+  if (!["workbook", "document"].includes(attachment.kind)) return attachment;
+  setLiveStatus(`Reading ${attachment.name}…`, true);
+  const inspection = await postJson(`${API_BASE}/files/inspect`, {
+    name: attachment.name,
+    type: attachment.type,
+    dataBase64: await readAsBase64(file)
+  });
+  return {
+    ...attachment,
+    context: String(inspection.context || "").slice(0, MAX_DOCUMENT_CONTEXT_CHARS),
+    sheets: Array.isArray(inspection.sheets) ? inspection.sheets : [],
+    truncated: Boolean(inspection.truncated)
+  };
+}
+
+async function attachmentsForAgent(attachments) {
+  const output = [];
+  for (const attachment of attachments) {
+    const blob = await getStoredBlob(attachment.blobId);
+    if (!blob) continue;
+    const item = {
+      id: attachment.blobId,
+      name: attachment.name,
+      type: attachment.type,
+      size: attachment.size,
+      kind: attachment.kind,
+      content: ""
+    };
+    if (attachment.kind === "text") {
+      const text = await blob.text();
+      item.content = text.slice(0, MAX_TEXT_ATTACHMENT_CHARS);
+    }
+    if (attachment.kind === "image") item.dataUrl = await readAsDataUrl(blob);
+    if (attachment.context) {
+      const context = String(attachment.context);
+      const maxChars = attachment.kind === "workbook"
+        ? MAX_WORKBOOK_CONTEXT_CHARS
+        : MAX_DOCUMENT_CONTEXT_CHARS;
+      item.content = context.slice(0, maxChars);
+    }
+    output.push(item);
+  }
+  return output;
 }
 
 async function sendToBackground(message) {
   try {
     return await chrome.runtime.sendMessage(message);
   } catch (error) {
-    return {
-      error: error.message || "Could not communicate with the extension background worker."
-    };
+    return { error: error.message || "Could not communicate with the extension background worker." };
   }
 }
 
-async function readCurrentPage() {
+async function readCurrentPage(contextMode = "dom") {
   const result = await sendToBackground({
     type: "GET_DEEP_PAGE_CONTEXT",
-    includeScreenshot: includeScreenshotInput.checked,
-    includeAccessibility: true
+    contextMode
   });
-
-  if (result.error) {
-    return result;
+  if (pageNeedsScreenshot(result, contextMode)) {
+    return sendToBackground({
+      type: "GET_DEEP_PAGE_CONTEXT",
+      contextMode: "screenshot"
+    });
   }
-
-  latestPageData = {
-    tab: result.tab,
-    pageData: result.page
-  };
-
-  return latestPageData;
+  return result;
 }
 
 async function postJson(url, body) {
-  const res = await fetch(url, {
+  const response = await fetch(url, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body)
   });
-
-  const data = await res.json().catch(() => ({}));
-
-  if (!res.ok) {
-    throw new Error(data.error || data.message || `Request failed: ${res.status}`);
-  }
-
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || data.message || `Request failed: ${response.status}`);
   return data;
 }
 
-function applyAgentFinal(data) {
-  const executable = Array.isArray(data.actions) ? data.actions : [];
-  const blocked = Array.isArray(data.blockedActions)
-    ? data.blockedActions.map(item => normalizeActionForDisplay({
-      ...(item.action || item),
-      riskLabel: "blocked",
-      riskReasons: [
-        ...(Array.isArray(item.riskReasons) ? item.riskReasons : []),
-        item.reason || item.riskReason || ""
-      ].filter(Boolean)
-    }))
-    : [];
-
-  pendingActions = [
-    ...executable.map(normalizeActionForDisplay),
-    ...blocked
-  ];
-
-  const currentText = responseBox.textContent.trim();
-  const statusOnly = [
-    "Reading page context...",
-    "Streaming reply...",
-    "Planning actions...",
-    "Codex CLI mode does not stream tokens here. Planning actions..."
-  ].includes(currentText);
-
-  if (data.reply && (!currentText || statusOnly)) {
-    responseBox.textContent = data.reply;
-  }
-
-  if (Array.isArray(data.warnings) && data.warnings.length) {
-    appendResponse(`Warnings:\n${data.warnings.join("\n")}`);
-  }
-
-  renderActions();
+async function getJson(url) {
+  const response = await fetch(url);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Request failed: ${response.status}`);
+  return data;
 }
 
 function parseSseBlock(block) {
   let event = "message";
   const dataLines = [];
-
   for (const line of block.split(/\r?\n/)) {
-    if (line.startsWith("event:")) {
-      event = line.slice(6).trim() || "message";
-    } else if (line.startsWith("data:")) {
-      dataLines.push(line.slice(5).trimStart());
-    }
+    if (line.startsWith("event:")) event = line.slice(6).trim() || "message";
+    if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
   }
-
-  const dataText = dataLines.join("\n");
-  let data = {};
-
-  if (dataText) {
-    try {
-      data = JSON.parse(dataText);
-    } catch (error) {
-      data = { text: dataText };
-    }
+  const raw = dataLines.join("\n");
+  try {
+    return { event, data: raw ? JSON.parse(raw) : {} };
+  } catch (error) {
+    return { event, data: { text: raw } };
   }
-
-  return { event, data };
 }
 
-async function streamAgentRequest(payload) {
+async function streamAgentRequest(payload, assistantMessageId) {
   activeAbortController = new AbortController();
-  stopBtn.disabled = false;
-
-  const res = await fetch(`${API_BASE}/agent/stream`, {
+  const response = await fetch(`${API_BASE}/agent/stream`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
     signal: activeAbortController.signal
   });
 
-  if (!res.ok || !res.body) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `Request failed: ${res.status}`);
+  if (!response.ok || !response.body) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || `Request failed: ${response.status}`);
   }
 
-  const reader = res.body.getReader();
+  const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let sawFinal = false;
-  let sawDelta = false;
+  let streamedText = "";
+  let finalData = null;
 
   while (true) {
     const { value, done } = await reader.read();
     buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-
     const blocks = buffer.split(/\n\n/);
     buffer = blocks.pop() || "";
 
     for (const block of blocks) {
       if (!block.trim()) continue;
-
-      const { event, data } = parseSseBlock(block);
-
-      if (event === "status") {
-        if (data.message && !sawDelta) {
-          responseBox.textContent = data.message;
-          updateAgentStateFromMessage(data.message);
-          recordActivity(data.message, "active");
-        }
-      } else if (event === "delta") {
-        if (!sawDelta) {
-          responseBox.textContent = "";
-          sawDelta = true;
-        }
-        responseBox.textContent += data.text || "";
-      } else if (event === "final") {
-        sawFinal = true;
-        applyAgentFinal(data);
-        setAgentState("Completed", "success");
-        recordActivity("Response completed", "success");
-      } else if (event === "error") {
-        setAgentState("Error", "danger");
-        recordActivity(data.error || data.message || "Streaming request failed", "danger");
-        throw new Error(data.error || data.message || "Streaming request failed.");
+      const parsed = parseSseBlock(block);
+      if (parsed.event === "status") setLiveStatus(parsed.data.message || "Working…", true);
+      if (parsed.event === "delta") {
+        streamedText += parsed.data.text || "";
+        updateMessage(assistantMessageId, streamedText);
       }
+      if (parsed.event === "final") {
+        finalData = parsed.data;
+        const preferFinalReply = parsed.data.repairedPermissionPrompt ||
+          parsed.data.needsInput ||
+          parsed.data.contextRequest === "screenshot" ||
+          parsed.data.blockedActions?.length;
+        const finalText = preferFinalReply
+          ? parsed.data.reply || streamedText
+          : streamedText || parsed.data.reply || "";
+        updateMessage(assistantMessageId, finalText);
+      }
+      if (parsed.event === "error") throw new Error(parsed.data.error || "Agent request failed.");
     }
-
     if (done) break;
   }
 
-  if (!sawFinal) {
-    throw new Error("Streaming ended before final actions were returned.");
+  if (!finalData) throw new Error("The response ended before the agent returned its final result.");
+  return finalData;
+}
+
+function executableActions(data) {
+  const actions = Array.isArray(data?.actions) ? data.actions : [];
+  return actions.filter(action => String(action?.riskLabel || action?.risk || "safe").toLowerCase() !== "blocked");
+}
+
+async function runActionsAutomatically(data, previousTypePointFingerprints = new Set()) {
+  const actions = executableActions(data);
+  if (!actions.length) {
+    return {
+      typePointFingerprints: new Set(),
+      readResults: [],
+      fallbackFailure: null
+    };
+  }
+
+  actionRunStopped = false;
+  const currentTypePointFingerprints = new Set();
+  const readResults = [];
+  for (let index = 0; index < actions.length && !actionRunStopped; index += 1) {
+    const action = actions[index];
+    const fingerprint = typePointFingerprint(action);
+    if (isRepeatedTypePoint(
+      action,
+      previousTypePointFingerprints,
+      currentTypePointFingerprints
+    )) {
+      throw new Error("Repeated typing action blocked to prevent duplicate text.");
+    }
+    if (fingerprint) currentTypePointFingerprints.add(fingerprint);
+
+    setLiveStatus(`Acting on the page · ${index + 1} of ${actions.length}`, true);
+    const result = await sendToBackground({ type: "RUN_PAGE_ACTION", action });
+    if (result?.error) {
+      if (classifyActionResult(result) === "fallback") {
+        return {
+          typePointFingerprints: currentTypePointFingerprints,
+          readResults,
+          fallbackFailure: {
+            code: result.code || "DOM_ACTION_FAILED",
+            message: result.error,
+            actionType: action.type
+          }
+        };
+      }
+      throw new Error(result.error);
+    }
+    if (result?.readResult) readResults.push(result.readResult);
+    const delay = result?.submitted ? 1200 : 650;
+    await new Promise(resolve => setTimeout(resolve, delay));
+  }
+  return {
+    typePointFingerprints: currentTypePointFingerprints,
+    readResults,
+    fallbackFailure: null
+  };
+}
+
+function mergeAgentResults(accumulated, next) {
+  const result = { ...next };
+  const existingRecords = accumulated?.workbookUpdate?.records || [];
+  const nextRecords = next?.workbookUpdate?.records || [];
+  const uniqueRecords = [];
+  const seen = new Set();
+
+  for (const record of [...existingRecords, ...nextRecords]) {
+    const key = JSON.stringify(record);
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueRecords.push(record);
+    }
+  }
+
+  const workbookUpdate = next?.workbookUpdate || accumulated?.workbookUpdate;
+  if (workbookUpdate) result.workbookUpdate = { ...workbookUpdate, records: uniqueRecords };
+  result.textArtifacts = next?.textArtifacts?.length
+    ? next.textArtifacts
+    : accumulated?.textArtifacts || [];
+  return result;
+}
+
+async function continueBrowserTask({
+  task,
+  provider,
+  files,
+  history,
+  initial,
+  initialPageUrl,
+  initialContextMode,
+  assistantMessageId
+}) {
+  let accumulated = mergeAgentResults({}, initial);
+  let current = initial;
+  agentMemory = mergeAgentMemory(agentMemory, initial?.memory);
+  let previousTypePointFingerprints = new Set();
+  let stickyScreenshotUrl = initialContextMode === "screenshot" ? initialPageUrl : "";
+  let consecutiveStalledPlans = 0;
+
+  for (let step = 0; step < MAX_AUTONOMOUS_STEPS; step += 1) {
+    if (current?.needsInput || actionRunStopped) return accumulated;
+
+    if (isScreenshotRequest(current)) {
+      consecutiveStalledPlans = 0;
+      setLiveStatus("Switching to visual page context...", true);
+      const screenshotResult = await readCurrentPage("screenshot");
+      if (screenshotResult.error) throw new Error(screenshotResult.error);
+      stickyScreenshotUrl = screenshotResult.tab?.url || screenshotResult.page?.url || stickyScreenshotUrl;
+      current = await postJson(`${API_BASE}/agent`, {
+        task,
+        provider,
+        url: screenshotResult.tab?.url || screenshotResult.page?.url,
+        title: screenshotResult.tab?.title || screenshotResult.page?.title,
+        page: screenshotResult.page,
+        files,
+        history,
+        memory: agentMemory,
+        taskState: {
+          step: step + 1,
+          records: accumulated?.workbookUpdate?.records || []
+        }
+      });
+      agentMemory = mergeAgentMemory(agentMemory, current?.memory);
+      accumulated = mergeAgentResults(accumulated, current);
+      if (current.reply) updateMessage(assistantMessageId, current.reply);
+      continue;
+    }
+
+    const actions = executableActions(current);
+    if (!actions.length) {
+      if (current?.done) return accumulated;
+      if (!shouldRetryIncompletePlan(
+        current,
+        actions.length,
+        consecutiveStalledPlans,
+        MAX_CONSECUTIVE_STALLED_PLANS
+      )) {
+        updateMessage(
+          assistantMessageId,
+          `${current?.reply || "I could not identify the next browser action."}\n\nThe workflow is not marked complete, but no executable next step was available after ${MAX_CONSECUTIVE_STALLED_PLANS} automatic replans.`
+        );
+        return accumulated;
+      }
+
+      consecutiveStalledPlans += 1;
+      setLiveStatus("Finding the next workflow step…", true);
+      const pageResult = await readCurrentPage(
+        current.contextMode === "screenshot" && stickyScreenshotUrl ? "screenshot" : "dom"
+      );
+      if (pageResult.error) throw new Error(pageResult.error);
+      current = await postJson(`${API_BASE}/agent`, {
+        task,
+        provider,
+        url: pageResult.tab?.url || pageResult.page?.url,
+        title: pageResult.tab?.title || pageResult.page?.title,
+        page: pageResult.page,
+        files,
+        history,
+        memory: agentMemory,
+        taskState: {
+          step: step + 1,
+          records: accumulated?.workbookUpdate?.records || [],
+          lastFailure: {
+            code: "INCOMPLETE_PLAN_WITHOUT_ACTION",
+            message: "The previous plan was incomplete but returned no executable action. Continue with the next action available on the current page.",
+            actionType: ""
+          }
+        }
+      });
+      agentMemory = mergeAgentMemory(agentMemory, current?.memory);
+      accumulated = mergeAgentResults(accumulated, current);
+      if (current.reply) updateMessage(assistantMessageId, current.reply);
+      continue;
+    }
+
+    consecutiveStalledPlans = 0;
+    const outcome = await runActionsAutomatically(
+      current,
+      previousTypePointFingerprints
+    );
+    previousTypePointFingerprints = outcome.typePointFingerprints;
+    if (actionRunStopped) return accumulated;
+
+    const requestedContextMode = outcome.fallbackFailure
+      ? nextContextMode(outcome.fallbackFailure)
+      : current.contextMode === "screenshot" && stickyScreenshotUrl
+        ? "screenshot"
+        : nextContextMode(null);
+    setLiveStatus(
+      outcome.fallbackFailure
+        ? "DOM action could not be verified. Switching to visual context..."
+        : "Checking the updated page...",
+      true
+    );
+    let pageResult = await readCurrentPage(requestedContextMode);
+    if (pageResult.error) throw new Error(pageResult.error);
+    const observedUrl = pageResult.tab?.url || pageResult.page?.url || "";
+    if (
+      requestedContextMode === "screenshot" &&
+      stickyScreenshotUrl &&
+      observedUrl &&
+      observedUrl !== stickyScreenshotUrl
+    ) {
+      stickyScreenshotUrl = "";
+      pageResult = await readCurrentPage("dom");
+      if (pageResult.error) throw new Error(pageResult.error);
+    } else if (requestedContextMode === "screenshot") {
+      stickyScreenshotUrl = observedUrl || stickyScreenshotUrl;
+    } else {
+      stickyScreenshotUrl = "";
+    }
+
+    current = await postJson(`${API_BASE}/agent`, {
+      task,
+      provider,
+      url: pageResult.tab?.url || pageResult.page?.url,
+      title: pageResult.tab?.title || pageResult.page?.title,
+      page: pageResult.page,
+      files,
+      history,
+      memory: agentMemory,
+      taskState: {
+        step: step + 1,
+        records: accumulated?.workbookUpdate?.records || [],
+        readResults: outcome.readResults,
+        lastFailure: outcome.fallbackFailure
+      }
+    });
+    agentMemory = mergeAgentMemory(agentMemory, current?.memory);
+    accumulated = mergeAgentResults(accumulated, current);
+    if (current.reply) updateMessage(assistantMessageId, current.reply);
+  }
+
+  if (!current?.done && !current?.needsInput) {
+    updateMessage(
+      assistantMessageId,
+      `${current.reply || "I made progress, but stopped."}\n\nI stopped after ${MAX_AUTONOMOUS_STEPS} page steps to avoid an unbounded run.`
+    );
+  }
+  return accumulated;
+}
+
+function conversationHistory(currentTask) {
+  const history = messages
+    .filter(message => message.content)
+    .slice(-MAX_HISTORY_MESSAGES)
+    .map(message => ({ role: message.role, content: message.content.slice(0, 20000) }));
+  const last = history.at(-1);
+  if (last?.role === "user" && last.content === currentTask) history.pop();
+  return history;
+}
+
+function conversationAttachments() {
+  return selectConversationAttachments(messages, MAX_ATTACHMENTS);
+}
+
+function base64Blob(dataBase64, type) {
+  const bytes = atob(dataBase64);
+  const chunks = [];
+  for (let offset = 0; offset < bytes.length; offset += 32768) {
+    const chunk = bytes.slice(offset, offset + 32768);
+    chunks.push(Uint8Array.from(chunk, character => character.charCodeAt(0)));
+  }
+  return new Blob(chunks, { type });
+}
+
+function outputWorkbookName(name) {
+  return escapeFileName(String(name || "workbook.xlsx").replace(/\.xlsx$/i, "-updated.xlsx"));
+}
+
+async function addReturnedFiles(finalData, sentAttachments, assistantMessage) {
+  const returned = [];
+
+  if (finalData?.workbookUpdate) {
+    const source = sentAttachments.find(attachment => attachment.blobId === finalData.workbookUpdate.attachmentId);
+    if (source) {
+      const sourceBlob = await getStoredBlob(source.blobId);
+      if (sourceBlob) {
+        setLiveStatus(`Updating ${source.name}…`, true);
+        const result = await postJson(`${API_BASE}/files/update-workbook`, {
+          dataBase64: await readAsBase64(sourceBlob),
+          plan: finalData.workbookUpdate
+        });
+        const blobId = uniqueId("blob");
+        const outputBlob = base64Blob(
+          result.dataBase64,
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        );
+        await storeBlob(blobId, outputBlob);
+        returned.push(await inspectAttachment(outputBlob, {
+          blobId,
+          name: outputWorkbookName(source.name),
+          type: outputBlob.type,
+          size: outputBlob.size,
+          kind: "workbook"
+        }));
+      }
+    }
+  }
+
+  for (const artifact of Array.isArray(finalData?.textArtifacts) ? finalData.textArtifacts : []) {
+    const blob = new Blob([String(artifact.content || "")], { type: "text/plain;charset=utf-8" });
+    const blobId = uniqueId("blob");
+    await storeBlob(blobId, blob);
+    returned.push({
+      blobId,
+      name: escapeFileName(artifact.name || "result.txt"),
+      type: blob.type,
+      size: blob.size,
+      kind: "text"
+    });
+  }
+
+  if (returned.length) {
+    assistantMessage.attachments.push(...returned);
+    renderMessages();
   }
 }
 
-async function getJson(url) {
-  const res = await fetch(url);
-  const data = await res.json().catch(() => ({}));
+async function sendMessage() {
+  const task = taskInput.value.trim();
+  if (!task || busy) return;
 
-  if (!res.ok) {
-    throw new Error(data.error || `Request failed: ${res.status}`);
+  const newAttachments = pendingAttachments.map(item => ({ ...item }));
+  const userMessage = {
+    id: uniqueId("message"),
+    role: "user",
+    content: task,
+    attachments: newAttachments,
+    createdAt: Date.now()
+  };
+  messages.push(userMessage);
+  pendingAttachments = [];
+  taskInput.value = "";
+  autoResizeComposer();
+  renderPendingAttachments();
+  renderMessages();
+  await persistChat();
+  setBusy(true);
+
+  const assistantMessage = {
+    id: uniqueId("message"),
+    role: "assistant",
+    content: "",
+    attachments: [],
+    createdAt: Date.now()
+  };
+  messages.push(assistantMessage);
+  renderMessages();
+
+  try {
+    setLiveStatus("Reading the current page…", true);
+    const pageResult = await readCurrentPage();
+    if (pageResult.error) throw new Error(pageResult.error);
+    setLiveStatus("Thinking…", true);
+
+    const sentAttachments = conversationAttachments();
+    const files = await attachmentsForAgent(sentAttachments);
+    const history = conversationHistory(task);
+    const provider = providerSelect.value;
+    const initialData = await streamAgentRequest({
+      task,
+      provider,
+      url: pageResult.tab?.url || pageResult.page?.url,
+      title: pageResult.tab?.title || pageResult.page?.title,
+      page: pageResult.page,
+      files,
+      history,
+      memory: agentMemory
+    }, assistantMessage.id);
+
+    agentMemory = mergeAgentMemory(agentMemory, initialData?.memory);
+    actionRunStopped = false;
+    const finalData = await continueBrowserTask({
+      task,
+      provider,
+      files,
+      history,
+      initial: initialData,
+      initialPageUrl: pageResult.tab?.url || pageResult.page?.url || "",
+      initialContextMode: pageResult.page?.contextMode || "dom",
+      assistantMessageId: assistantMessage.id
+    });
+    await addReturnedFiles(finalData, sentAttachments, assistantMessage);
+    setLiveStatus("");
+  } catch (error) {
+    const message = error.name === "AbortError" ? "Stopped." : `I couldn’t complete that request: ${error.message}`;
+    updateMessage(assistantMessage.id, message);
+    setLiveStatus("");
+  } finally {
+    activeAbortController = null;
+    setBusy(false);
+    await persistChat();
   }
-
-  return data;
 }
 
 function isOllamaProvider(provider) {
-  return provider === "deepseek_r1_ollama" || provider === "gpt_oss_20b_ollama";
+  return provider === "qwen3_vl_ollama";
 }
 
-function defaultBaseUrlForProvider(provider) {
-  return isOllamaProvider(provider) ? "http://localhost:11434/v1" : "";
+function populateCodexModelSelect(currentModel = CODEX_SIGNIN_DEFAULT_MODEL) {
+  codexModelSelect.replaceChildren();
+
+  for (const model of CODEX_SIGNIN_MODELS) {
+    const option = document.createElement("option");
+    option.value = model.value;
+    option.textContent = model.label;
+    codexModelSelect.append(option);
+  }
+
+  if (currentModel && !CODEX_SIGNIN_MODELS.some(model => model.value === currentModel)) {
+    const currentOption = document.createElement("option");
+    currentOption.value = currentModel;
+    currentOption.textContent = `${currentModel} - current custom model`;
+    codexModelSelect.prepend(currentOption);
+  }
+
+  codexModelSelect.value = currentModel || CODEX_SIGNIN_DEFAULT_MODEL;
 }
 
-function defaultModelForProvider(provider) {
-  if (provider === "claude_api_key") return "claude-sonnet-4-5";
-  if (provider === "deepseek_r1_ollama") return "deepseek-r1";
-  if (provider === "gpt_oss_20b_ollama") return "gpt-oss:20b";
-  return "gpt-5.5";
+function selectedModel() {
+  if (providerSelect.value === CODEX_SIGNIN_PROVIDER) {
+    return codexModelSelect.value || CODEX_SIGNIN_DEFAULT_MODEL;
+  }
+  return modelInput.value.trim() || defaultModelForProvider(providerSelect.value);
 }
 
-function updateProviderTools() {
-  const isCodexSignin = providerSelect.value === "openai_signin_codex";
-  const isOllama = isOllamaProvider(providerSelect.value);
-  codexSigninPanel.style.display = isCodexSignin ? "block" : "none";
-  if (baseUrlField) baseUrlField.style.display = isOllama ? "grid" : "none";
-  if (isOllama && baseUrlInput && !baseUrlInput.value.trim()) {
-    baseUrlInput.value = defaultBaseUrlForProvider(providerSelect.value);
-  }
-  apiKeyInput.placeholder = isCodexSignin
-    ? "Not required for OpenAI sign-in"
-    : isOllama
-      ? "Optional Ollama API key"
-      : "Paste key";
-
-  if (!isCodexSignin && codexSigninPollTimer) {
-    clearInterval(codexSigninPollTimer);
-    codexSigninPollTimer = null;
-  }
+function providerLabel(provider) {
+  const names = {
+    openai_api_key: "OpenAI",
+    claude_api_key: "Claude",
+    openai_signin_codex: "OpenAI sign-in",
+    qwen3_vl_ollama: "Qwen3-VL"
+  };
+  return names[provider] || "Model";
 }
 
-function renderCodexSigninStatus(data) {
-  if (!data) {
-    setStatusLine(codexSigninStatus, "Not checked yet.");
-    return;
-  }
-
-  const codeText = data.deviceCode ? ` Code: ${data.deviceCode}.` : "";
-
-  if (data.status === "complete") {
-    setStatusLine(
-      codexSigninStatus,
-      "OpenAI sign-in confirmed. You can now use OpenAI sign-in through Codex CLI.",
-      "success"
-    );
-    return;
-  }
-
-  if (data.status === "failed") {
-    setStatusLine(codexSigninStatus, `Sign-in failed: ${data.message || "Unknown error."}`, "danger");
-    return;
-  }
-
-  if (data.status === "waiting" || data.status === "starting") {
-    setStatusLine(codexSigninStatus, `${data.message || "Waiting for sign-in to finish."}${codeText}`);
-    return;
-  }
-
-  setStatusLine(codexSigninStatus, data.message || "Codex sign-in has not started.");
+function updateModelLabel() {
+  modelMenuLabel.textContent = `${providerLabel(providerSelect.value)} · ${selectedModel()}`;
 }
 
-async function getCodexSigninStatus() {
-  return getJson(`${API_BASE}/codex-login/status`);
+function updateProviderFields() {
+  const codex = providerSelect.value === CODEX_SIGNIN_PROVIDER;
+  const ollama = isOllamaProvider(providerSelect.value);
+  modelInput.hidden = codex;
+  codexModelSelect.hidden = !codex;
+  modelFieldLabel.htmlFor = codex ? "codexModel" : "model";
+  codexSigninPanel.hidden = !codex;
+  ollamaSetupPanel.hidden = !ollama;
+  baseUrlField.hidden = !ollama;
+  baseUrlInput.hidden = !ollama;
+  apiKeyInput.placeholder = codex ? "Not required" : ollama ? "Optional Ollama API key" : "Paste key";
+  updateModelLabel();
 }
 
-function startCodexSigninPolling() {
-  if (codexSigninPollTimer) {
-    clearInterval(codexSigninPollTimer);
-  }
-
-  codexSigninPollTimer = setInterval(async () => {
-    if (providerSelect.value !== "openai_signin_codex") return;
-
-    try {
-      const data = await getCodexSigninStatus();
-      renderCodexSigninStatus(data);
-
-      if (data.status === "complete" || data.status === "failed") {
-        clearInterval(codexSigninPollTimer);
-        codexSigninPollTimer = null;
-      }
-    } catch (error) {
-      setStatusLine(codexSigninStatus, `Could not check sign-in: ${error.message}`, "danger");
-    }
-  }, 3000);
+function setSettingsStatus(text, tone = "") {
+  settingsStatus.textContent = text;
+  settingsStatus.classList.remove("success", "danger");
+  if (tone) settingsStatus.classList.add(tone);
 }
 
 async function loadSettings() {
   try {
     const data = await getJson(`${API_BASE}/settings`);
     providerSelect.value = data.provider || "openai_api_key";
-    modelInput.value = data.model || data.openaiModel || defaultModelForProvider(providerSelect.value);
-    if (baseUrlInput) {
-      baseUrlInput.value = data.baseUrl || data.ollamaBaseUrl || defaultBaseUrlForProvider(providerSelect.value);
-    }
-    setBackendStatus(true, "Connected");
-    setStatusLine(settingsStatus, `Provider: ${providerSelect.value}.`, "success");
-    updateProviderTools();
+    const model = data.model || data.openaiModel || defaultModelForProvider(providerSelect.value);
+    modelInput.value = model;
+    populateCodexModelSelect(model);
+    baseUrlInput.value = data.baseUrl || data.ollamaBaseUrl || "";
+    setBackendConnected(true);
+    setSettingsStatus("Connected", "success");
   } catch (error) {
     modelInput.value = defaultModelForProvider(providerSelect.value);
-    if (baseUrlInput) {
-      baseUrlInput.value = defaultBaseUrlForProvider(providerSelect.value);
-    }
-    setBackendStatus(false, "Offline");
-    setStatusLine(settingsStatus, "Backend not connected yet.", "danger");
-    providerDisclosure.open = true;
-    updateProviderTools();
+    setBackendConnected(false);
+    setSettingsStatus("Backend offline", "danger");
   }
+  updateProviderFields();
+  if (isOllamaProvider(providerSelect.value)) await checkOllamaStatus();
 }
 
-document.querySelectorAll("[data-no-summary-toggle] button").forEach(button => {
-  button.addEventListener("click", event => {
-    event.preventDefault();
-    event.stopPropagation();
-  });
-});
-
-if (settingsToggleBtn) {
-  settingsToggleBtn.addEventListener("click", () => {
-    providerDisclosure.open = true;
-    modelInput.focus({ preventScroll: true });
-    recordActivity("Opened provider settings");
-  });
-}
-
-if (apiKeyToggleBtn) {
-  apiKeyToggleBtn.addEventListener("click", () => {
-    const shouldShow = apiKeyInput.type === "password";
-    apiKeyInput.type = shouldShow ? "text" : "password";
-    apiKeyToggleBtn.textContent = shouldShow ? "Hide" : "Show";
-    apiKeyToggleBtn.setAttribute("aria-label", shouldShow ? "Hide API key" : "Show API key");
-  });
-}
-
-providerSelect.addEventListener("change", () => {
-  const currentModel = modelInput.value.trim();
-  const knownDefaults = ["gpt-5.5", "claude-sonnet-4-5", "deepseek-r1", "gpt-oss:20b"];
-
-  if (!currentModel || knownDefaults.includes(currentModel)) {
-    modelInput.value = defaultModelForProvider(providerSelect.value);
-  }
-
-  if (baseUrlInput && isOllamaProvider(providerSelect.value) && !baseUrlInput.value.trim()) {
-    baseUrlInput.value = defaultBaseUrlForProvider(providerSelect.value);
-  }
-
-  updateProviderTools();
-});
-
-saveSettingsBtn.addEventListener("click", async () => {
-  setBusy(true);
-  setStatusLine(settingsStatus, "Saving provider...");
-
+async function saveSettings({ checkOllama = true } = {}) {
+  saveSettingsBtn.disabled = true;
+  setSettingsStatus("Saving…");
   try {
-    const provider = providerSelect.value;
-    const model = modelInput.value.trim();
-    const apiKey = apiKeyInput.value.trim();
-    const baseUrl = baseUrlInput ? baseUrlInput.value.trim() : "";
-
     const data = await postJson(`${API_BASE}/settings`, {
-      provider,
-      model,
-      apiKey,
-      baseUrl
+      provider: providerSelect.value,
+      model: selectedModel(),
+      baseUrl: baseUrlInput.value.trim(),
+      apiKey: apiKeyInput.value.trim()
     });
-
     apiKeyInput.value = "";
-    setBackendStatus(true, "Connected");
-    setStatusLine(settingsStatus, `Saved provider: ${data.provider}. ${data.message || ""}`, "success");
+    setBackendConnected(true);
+    setSettingsStatus(`Saved ${providerLabel(data.provider)}`, "success");
+    updateModelLabel();
+    if (checkOllama && isOllamaProvider(data.provider)) await checkOllamaStatus();
+    return true;
   } catch (error) {
-    setStatusLine(settingsStatus, error.message, "danger");
+    setSettingsStatus(error.message, "danger");
+    return false;
+  } finally {
+    saveSettingsBtn.disabled = false;
+  }
+}
+
+function renderOllamaStatus(data) {
+  const local = Boolean(data?.runtimeProfile?.local);
+  ollamaInstallBtn.hidden = true;
+  ollamaPullBtn.hidden = true;
+  ollamaCancelBtn.hidden = true;
+  ollamaProgress.hidden = true;
+  ollamaSetupStatus.classList.remove("success", "danger");
+
+  if (!data?.reachable) {
+    ollamaSetupStatus.textContent = data?.error || "Ollama is not reachable.";
+    ollamaSetupStatus.classList.add("danger");
+    ollamaInstallBtn.hidden = !local;
+    return;
   }
 
-  setBusy(false);
-});
+  if (!data.compatible) {
+    ollamaSetupStatus.textContent = `Ollama ${data.version || "version unknown"} is too old. Update to ${data.minimumVersion} or newer.`;
+    ollamaSetupStatus.classList.add("danger");
+    if (local) ollamaInstallBtn.hidden = false;
+    return;
+  }
 
-codexLoginBtn.addEventListener("click", async () => {
-  setBusy(true);
-  setStatusLine(codexSigninStatus, "Starting OpenAI sign-in...");
+  if (!data.installed) {
+    const estimate = data.model === "qwen3-vl:8b" ? " (~6.1 GB)" : "";
+    ollamaSetupStatus.textContent = `${data.model} is not installed on this Ollama endpoint.`;
+    ollamaPullBtn.textContent = `Download ${data.model}${estimate}`;
+    ollamaPullBtn.hidden = !data.canPull;
+    return;
+  }
+
+  const size = data.size ? ` · ${formatBytes(data.size)}` : "";
+  const context = data.runtimeProfile?.numCtx ? ` · ${Math.round(data.runtimeProfile.numCtx / 1024)}K context` : "";
+  ollamaSetupStatus.textContent = `${data.model} ready${size}${context}`;
+  ollamaSetupStatus.classList.add("success");
+}
+
+async function checkOllamaStatus() {
+  if (!isOllamaProvider(providerSelect.value)) return;
+  ollamaCheckBtn.disabled = true;
+  ollamaSetupStatus.textContent = "Checking Ollama…";
+  try {
+    renderOllamaStatus(await getJson(`${API_BASE}/ollama/status`));
+  } catch (error) {
+    let local = false;
+    try {
+      const hostname = new URL(baseUrlInput.value || "http://localhost:11434").hostname;
+      local = ["localhost", "127.0.0.1", "::1"].includes(hostname);
+    } catch (urlError) {
+      local = false;
+    }
+    renderOllamaStatus({
+      reachable: false,
+      runtimeProfile: { local },
+      error: error.message
+    });
+  } finally {
+    ollamaCheckBtn.disabled = false;
+  }
+}
+
+async function pullOllamaModel() {
+  if (ollamaPullAbortController) return;
+  const saved = await saveSettings({ checkOllama: false });
+  if (!saved) return;
+
+  ollamaPullAbortController = new AbortController();
+  ollamaPullBtn.hidden = true;
+  ollamaCancelBtn.hidden = false;
+  ollamaProgress.hidden = false;
+  ollamaProgress.value = 0;
+  ollamaSetupStatus.textContent = "Starting model download…";
 
   try {
-    const model = modelInput.value.trim();
+    const response = await fetch(`${API_BASE}/ollama/pull/stream`, {
+      method: "POST",
+      signal: ollamaPullAbortController.signal
+    });
+    if (!response.ok || !response.body) throw new Error(`Download failed: ${response.status}`);
 
-    if (model) {
-      await postJson(`${API_BASE}/settings`, {
-        provider: "openai_signin_codex",
-        model
-      });
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+      const blocks = buffer.split(/\n\n/);
+      buffer = blocks.pop() || "";
+      for (const block of blocks) {
+        if (!block.trim()) continue;
+        const { event, data } = parseSseBlock(block);
+        if (event === "progress") {
+          ollamaProgress.value = Number(data.percent) || 0;
+          const amount = data.total ? ` · ${formatBytes(data.completed)} of ${formatBytes(data.total)}` : "";
+          ollamaSetupStatus.textContent = `${data.status || "Downloading"}${amount}`;
+        }
+        if (event === "error") throw new Error(data.error || "Model download failed.");
+      }
+      if (done) break;
     }
-
-    const data = await postJson(`${API_BASE}/codex-login/start`, {});
-    renderCodexSigninStatus(data);
-
-    if (data.loginUrl) {
-      await chrome.tabs.create({ url: data.loginUrl });
+    await checkOllamaStatus();
+  } catch (error) {
+    if (error.name === "AbortError") {
+      ollamaSetupStatus.textContent = "Download cancelled.";
     } else {
-      await chrome.tabs.create({ url: `${API_BASE}/codex-login` });
+      ollamaSetupStatus.textContent = error.message;
+      ollamaSetupStatus.classList.add("danger");
     }
-
-    startCodexSigninPolling();
-  } catch (error) {
-    const restartHint = error.message.includes("404")
-      ? " Restart the backend so the new sign-in routes are available."
-      : "";
-    setStatusLine(codexSigninStatus, `Could not start sign-in: ${error.message}.${restartHint}`, "danger");
+  } finally {
+    ollamaPullAbortController = null;
+    ollamaCancelBtn.hidden = true;
+    ollamaProgress.hidden = true;
   }
+}
 
-  setBusy(false);
-});
+function renderCodexStatus(data) {
+  const code = data?.deviceCode ? ` Code: ${data.deviceCode}.` : "";
+  codexSigninStatus.textContent = `${data?.message || "Not checked yet."}${code}`;
+}
 
-codexCheckBtn.addEventListener("click", async () => {
-  setBusy(true);
-  setStatusLine(codexSigninStatus, "Checking OpenAI sign-in...");
+function startCodexPolling() {
+  if (codexSigninPollTimer) clearInterval(codexSigninPollTimer);
+  codexSigninPollTimer = setInterval(async () => {
+    try {
+      const data = await getJson(`${API_BASE}/codex-login/status`);
+      renderCodexStatus(data);
+      if (data.status === "complete" || data.status === "failed") {
+        clearInterval(codexSigninPollTimer);
+        codexSigninPollTimer = null;
+      }
+    } catch (error) {
+      codexSigninStatus.textContent = error.message;
+    }
+  }, 3000);
+}
 
-  try {
-    const data = await postJson(`${API_BASE}/codex-login/check`, {});
-    renderCodexSigninStatus(data);
-  } catch (error) {
-    setStatusLine(codexSigninStatus, `OpenAI sign-in is not confirmed yet: ${error.message}`, "danger");
+function toggleModelPopover(force) {
+  const open = typeof force === "boolean" ? force : modelPopover.hidden;
+  modelPopover.hidden = !open;
+  settingsToggleBtn.setAttribute("aria-expanded", String(open));
+  if (open) providerSelect.focus({ preventScroll: true });
+}
+
+function autoResizeComposer() {
+  taskInput.style.height = "auto";
+  taskInput.style.height = `${Math.min(taskInput.scrollHeight, 150)}px`;
+  askBtn.disabled = busy || !taskInput.value.trim();
+}
+
+askBtn.addEventListener("click", sendMessage);
+taskInput.addEventListener("input", autoResizeComposer);
+taskInput.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    sendMessage();
   }
-
-  setBusy(false);
 });
 
-attachFileBtn.addEventListener("click", () => {
-  fileInput.click();
-});
-
+attachFileBtn.addEventListener("click", () => fileInput.click());
 fileInput.addEventListener("change", async () => {
-  await addAttachments(fileInput.files);
+  await addFiles(fileInput.files);
   fileInput.value = "";
 });
 
-collectionPlaybookBtn.addEventListener("click", () => {
-  collectionPlaybookFile.click();
+stopBtn.addEventListener("click", () => {
+  actionRunStopped = true;
+  activeAbortController?.abort();
+  setLiveStatus("Stopping…", true);
 });
 
-collectionPlaybookFile.addEventListener("change", async () => {
-  const file = collectionPlaybookFile.files?.[0];
-  if (!file) return;
+clearBtn.addEventListener("click", async () => {
+  actionRunStopped = true;
+  activeAbortController?.abort();
+  messages = [];
+  pendingAttachments = [];
+  agentMemory = "";
+  await chrome.storage.local.remove([CHAT_STORAGE_KEY, MEMORY_STORAGE_KEY]);
+  await clearStoredBlobs();
+  renderMessages();
+  renderPendingAttachments();
+  setLiveStatus("");
+  taskInput.focus();
+});
 
+settingsToggleBtn.addEventListener("click", event => {
+  event.stopPropagation();
+  toggleModelPopover();
+});
+
+modelPopover.addEventListener("click", event => event.stopPropagation());
+document.addEventListener("click", () => toggleModelPopover(false));
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") toggleModelPopover(false);
+});
+
+providerSelect.addEventListener("change", () => {
+  const defaultModel = defaultModelForProvider(providerSelect.value);
+  modelInput.value = defaultModel;
+  populateCodexModelSelect(defaultModel);
+  updateProviderFields();
+  if (isOllamaProvider(providerSelect.value)) {
+    ollamaSetupStatus.textContent = "Save the provider settings, then check Ollama.";
+  }
+});
+modelInput.addEventListener("input", updateModelLabel);
+codexModelSelect.addEventListener("change", updateModelLabel);
+apiKeyToggleBtn.addEventListener("click", () => {
+  const show = apiKeyInput.type === "password";
+  apiKeyInput.type = show ? "text" : "password";
+  apiKeyToggleBtn.textContent = show ? "Hide" : "Show";
+});
+saveSettingsBtn.addEventListener("click", () => saveSettings());
+ollamaInstallBtn.addEventListener("click", () => {
+  chrome.tabs.create({ url: "https://ollama.com/download/windows" });
+});
+ollamaCheckBtn.addEventListener("click", checkOllamaStatus);
+ollamaPullBtn.addEventListener("click", pullOllamaModel);
+ollamaCancelBtn.addEventListener("click", () => ollamaPullAbortController?.abort());
+
+codexLoginBtn.addEventListener("click", async () => {
   try {
-    const text = await file.text();
-    collectionPlaybookInput.value = text.slice(0, 60000);
-    collectionPlaybookName = file.name;
-    addCollectionLog(`Loaded playbook: ${file.name}`);
-    renderCollectionRun();
+    const data = await postJson(`${API_BASE}/codex-login/start`, {});
+    renderCodexStatus(data);
+    await chrome.tabs.create({ url: data.loginUrl || `${API_BASE}/codex-login` });
+    startCodexPolling();
   } catch (error) {
-    setCollectionStatus(`Could not read playbook: ${error.message}`, "danger");
+    codexSigninStatus.textContent = error.message;
   }
-
-  collectionPlaybookFile.value = "";
 });
 
-collectionStartBtn.addEventListener("click", async () => {
-  const task = collectionTaskInput.value.trim();
-
-  if (!task) {
-    setCollectionStatus("Write a collection task first.", "danger");
-    return;
-  }
-
-  collectionRun = createEmptyCollectionRun();
-  collectionRun.task = task;
-  collectionRun.fields = collectionFieldList();
-  collectionRun.playbook = collectionPlaybookInput.value.trim();
-  collectionRun.playbookName = collectionPlaybookName || (collectionRun.playbook ? "Pasted playbook" : "");
-  collectionRun.startedAt = Date.now();
-  collectionRun.lastAction = "start";
-  addCollectionLog("Collection started.");
-  runCollectionLoop().catch(error => {
-    collectionRun.running = false;
-    collectionRun.stopReason = "runner_error";
-    collectionRun.warnings.push(error.message);
-    setCollectionStatus(`Collection failed: ${error.message}`, "danger");
-    renderCollectionRun();
-  });
-});
-
-collectionStopBtn.addEventListener("click", () => {
-  collectionRun.stopRequested = true;
-  setCollectionStatus("Stopping after the current step...");
-  renderCollectionRun();
-});
-
-stopBtn.addEventListener("click", stopCurrentWork);
-
-collectionApproveBtn.addEventListener("click", () => {
-  collectionRun.firstRecordReviewed = true;
-  collectionRun.pausedForReview = false;
-  collectionRun.stopReason = "";
-  addCollectionLog("First record approved. Continuing.");
-  runCollectionLoop().catch(error => {
-    collectionRun.running = false;
-    collectionRun.stopReason = "runner_error";
-    collectionRun.warnings.push(error.message);
-    setCollectionStatus(`Collection failed: ${error.message}`, "danger");
-    renderCollectionRun();
-  });
-});
-
-collectionDownloadBtn.addEventListener("click", downloadCollectionMarkdown);
-collectionClearBtn.addEventListener("click", resetCollectionRun);
-
-refreshBtn.addEventListener("click", async () => {
-  setBusy(true);
-  responseBox.textContent = "Reading page...";
-  setAgentState("Reading page", "active");
-  recordActivity("Read current page", "active");
-
-  const result = await readCurrentPage();
-
-  if (result.error) {
-    responseBox.textContent = result.error;
-    setAgentState("Error", "danger");
-    recordActivity(result.error, "danger");
-  } else {
-    const count = result.pageData.elements?.length || 0;
-    const frameCount = result.pageData.frames?.length || 1;
-    const chunkCount = result.pageData.chunks?.length || 0;
-    const warningText = result.pageData.warnings?.length
-      ? `\nWarnings:\n${result.pageData.warnings.join("\n")}`
-      : "";
-    responseBox.textContent = `Page read successfully. Found ${count} interactive elements across ${frameCount} frame(s) and ${chunkCount} text chunk(s).${warningText}`;
-    setAgentState("Completed", "success");
-    recordActivity("Extracted main content", "success");
-  }
-
-  setBusy(false);
-});
-
-askBtn.addEventListener("click", async () => {
-  const task = taskInput.value.trim();
-
-  if (!task) {
-    responseBox.textContent = "Write a task first.";
-    setAgentState("Ready");
-    recordActivity("Waiting for a task");
-    return;
-  }
-
-  setBusy(true);
-  responseBox.textContent = "Reading page...";
-  setAgentState("Reading page", "active");
-  recordActivity("Read current page", "active");
-  actionsBox.style.display = "none";
-  pendingActions = [];
-  executedActions = [];
-  taskPermissionGranted = false;
-  renderActions();
-
-  const result = await readCurrentPage();
-
-  if (result.error) {
-    responseBox.textContent = result.error;
-    setAgentState("Error", "danger");
-    recordActivity(result.error, "danger");
-    setBusy(false);
-    return;
-  }
-
-  const { tab, pageData } = result;
-  responseBox.textContent = "Thinking...";
-  setAgentState("Thinking", "active");
-  recordActivity("Thinking through the request", "active");
-
-  if (Array.isArray(pageData.warnings) && pageData.warnings.length) {
-    responseBox.textContent = `Context warnings:\n${pageData.warnings.join("\n")}\n\nThinking...`;
-    recordActivity("Context warnings found", "active");
-  }
-
+codexCheckBtn.addEventListener("click", async () => {
   try {
-    await streamAgentRequest({
-      task,
-      provider: providerSelect.value,
-      url: tab?.url || pageData.url,
-      title: tab?.title || pageData.title,
-      page: pageData,
-      files: agentAttachments()
-    });
+    renderCodexStatus(await postJson(`${API_BASE}/codex-login/check`, {}));
   } catch (error) {
-    if (error.name === "AbortError") {
-      appendResponse("Stopped.");
-      setAgentState("Completed", "success");
-    } else {
-      responseBox.textContent = `Could not complete request: ${error.message}. Make sure the backend is running on ${API_BASE}.`;
-      setAgentState("Error", "danger");
-      recordActivity(`Could not complete request: ${error.message}`, "danger");
-    }
-  } finally {
-    activeAbortController = null;
-    setBusy(false);
+    codexSigninStatus.textContent = error.message;
   }
 });
 
-runBatchBtn.addEventListener("click", async () => {
-  if (!executableActions(pendingActions).length) {
-    renderActions();
-    return;
-  }
-
-  taskPermissionGranted = true;
-  batchRunning = true;
-  setBusy(true);
-  setAgentState("Waiting for permission", "active");
-  appendResponse("Permission granted once for this task batch. Running actions...");
-  setAgentState("Running browser action", "active");
-
-  while (taskPermissionGranted) {
-    const nextIndex = pendingActions.findIndex(action => normalizeActionForDisplay(action).riskLabel !== "blocked");
-    if (nextIndex === -1) break;
-
-    const action = normalizeActionForDisplay(pendingActions.splice(nextIndex, 1)[0]);
-
-    const result = await sendToBackground({
-      type: "RUN_PAGE_ACTION",
-      action
-    });
-
-    executedActions.push({ action, result });
-    appendResponse(`Action result:\n${JSON.stringify({ action, result }, null, 2)}`);
-
-    if (result && result.error) {
-      appendResponse("Stopped because an action failed.");
-      setAgentState("Error", "danger");
-      break;
-    }
-  }
-
-  batchRunning = false;
-  renderActions();
-  setBusy(false);
-  if (!pendingActions.length) {
-    setAgentState("Completed", "success");
-    recordActivity("Action batch completed", "success");
-  }
+window.addEventListener("beforeunload", () => {
+  activeAbortController?.abort();
+  ollamaPullAbortController?.abort();
 });
 
-clearBtn.addEventListener("click", () => {
-  stopCurrentWork();
-  pendingActions = [];
-  executedActions = [];
-  latestPageData = null;
-  taskPermissionGranted = false;
-  responseBox.textContent = "Ready. Ask me to summarize, extract, compare, or take action on this page.";
-  actionsBox.textContent = "";
-  actionsBox.style.display = "none";
-  taskInput.value = "";
-  attachedFiles = [];
-  renderAttachments();
-  renderActions();
-  setAgentState("Ready");
-  recordActivity("Cleared current task");
-});
+async function initialize() {
+  await restoreChat();
+  renderPendingAttachments();
+  autoResizeComposer();
+  await loadSettings();
+}
 
-renderAttachments();
-renderCollectionRun();
-loadSettings();
+initialize().catch(error => {
+  setBackendConnected(false);
+  setLiveStatus(`Could not initialize the chat: ${error.message}`);
+});

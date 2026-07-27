@@ -6,242 +6,115 @@
     <title>Chrome AI Agent</title>
     <link rel="stylesheet" href="sidepanel.css" />
   </head>
-
   <body>
-    <div class="agent-shell">
-      <header class="agent-header">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
-            <span>C</span>
-            <span>A</span>
-          </div>
-          <div class="brand-copy">
-            <h1>Chrome AI Agent</h1>
-          </div>
+    <div class="chat-shell">
+      <header class="chat-header">
+        <div class="chat-brand">
+          <span class="brand-orb" aria-hidden="true">C</span>
+          <span>Chrome Agent</span>
+          <span id="backendStatus" class="connection-dot offline" role="status" aria-label="Backend offline"></span>
         </div>
-        <div id="backendStatus" class="status-pill offline" role="status" aria-live="polite">Offline</div>
+        <div class="header-actions">
+          <button id="stopBtn" class="header-button stop-button" type="button" disabled>Stop</button>
+          <button id="clearBtn" class="header-button" type="button" title="Start a new chat">New chat</button>
+        </div>
       </header>
 
-      <details id="providerDisclosure" class="agent-card provider-card" open>
-        <summary class="card-summary provider-summary">
-          <span class="summary-title">
-            <span>Provider</span>
-            <span class="chevron" aria-hidden="true"></span>
-          </span>
-          <span class="provider-actions" data-no-summary-toggle>
-            <button id="stopBtn" class="danger-button control-button" type="button" title="Stop current work" aria-label="Stop current work" disabled>
-              <span class="button-dot stop-dot" aria-hidden="true"></span>
-              <span>Stop</span>
-            </button>
-            <button id="clearBtn" class="ghost-button control-button" type="button" title="Clear current task" aria-label="Clear current task">
-              <span class="button-mark" aria-hidden="true">C</span>
-              <span>Clear</span>
-            </button>
-            <button id="settingsToggleBtn" class="ghost-button control-button" type="button" title="Provider settings" aria-label="Provider settings">
-              <span class="button-mark" aria-hidden="true">S</span>
-              <span>Settings</span>
-            </button>
-          </span>
-        </summary>
+      <main id="conversation" class="conversation" aria-live="polite">
+        <div class="empty-spacer" aria-hidden="true"></div>
+        <div id="messages"></div>
+        <div id="liveStatus" class="live-status" role="status" aria-live="polite"></div>
+      </main>
 
-        <div class="provider-body">
-          <div class="form-grid">
-            <label class="field" for="provider">
-              <span>Runtime</span>
+      <section class="composer-region" aria-label="Message composer">
+        <div id="attachmentTray" class="attachment-tray"></div>
+        <div class="composer">
+          <textarea id="task" rows="1" placeholder="Message Chrome Agent"></textarea>
+          <div class="composer-toolbar">
+            <button id="attachFileBtn" class="round-button attach-button" type="button" aria-label="Upload files" title="Upload files">
+              <span aria-hidden="true">+</span>
+            </button>
+            <input
+              id="fileInput"
+              class="file-input"
+              type="file"
+              multiple
+              accept=".txt,.md,.json,.csv,.tsv,.js,.ts,.jsx,.tsx,.py,.html,.css,.xml,.yaml,.yml,.png,.jpg,.jpeg,.webp,.xlsx,.docx,.pptx,.pdf"
+            />
+            <button id="settingsToggleBtn" class="model-button" type="button" aria-haspopup="dialog" aria-expanded="false">
+              <span id="modelMenuLabel">Loading model…</span>
+              <span class="chevron" aria-hidden="true"></span>
+            </button>
+            <span class="toolbar-spacer"></span>
+            <button id="askBtn" class="send-button" type="button" aria-label="Send message" title="Send message">
+              <span aria-hidden="true">↑</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="modelPopover" class="model-popover" role="dialog" aria-label="Model and provider settings" hidden>
+          <details id="providerDisclosure" open>
+            <summary>Model and provider</summary>
+            <div class="popover-body">
+              <label for="provider">Runtime</label>
               <select id="provider">
                 <option value="openai_api_key">OpenAI API key</option>
                 <option value="claude_api_key">Claude API key</option>
                 <option value="openai_signin_codex">OpenAI sign-in</option>
-                <option value="deepseek_r1_ollama">DeepSeek-R1 via Ollama</option>
-                <option value="gpt_oss_20b_ollama">gpt-oss-20b via Ollama</option>
+                <option value="qwen3_vl_ollama">Qwen3-VL via Ollama</option>
               </select>
-            </label>
 
-            <label class="field" for="model">
-              <span>Model</span>
+              <label id="modelFieldLabel" for="model">Model</label>
               <input id="model" list="modelExamples" placeholder="gpt-5.5" />
-            </label>
-            <datalist id="modelExamples">
-              <option value="gpt-5.5"></option>
-              <option value="gpt-5.5-mini"></option>
-              <option value="claude-sonnet"></option>
-              <option value="claude-sonnet-4-5"></option>
-              <option value="deepseek-r1"></option>
-              <option value="deepseek-r1:8b"></option>
-              <option value="deepseek-r1:14b"></option>
-              <option value="deepseek-r1:32b"></option>
-              <option value="gpt-oss:20b"></option>
-            </datalist>
+              <select id="codexModel" aria-labelledby="modelFieldLabel" hidden></select>
+              <datalist id="modelExamples">
+                <option value="gpt-5.5"></option>
+                <option value="gpt-5.5-mini"></option>
+                <option value="claude-sonnet-4-5"></option>
+                <option value="qwen3-vl:8b"></option>
+                <option value="qwen3-vl:4b"></option>
+              </datalist>
 
-            <label id="baseUrlField" class="field" for="baseUrl" style="display:none;">
-              <span>Ollama base URL</span>
-              <input id="baseUrl" placeholder="http://localhost:11434/v1" autocomplete="off" />
-            </label>
+              <label id="baseUrlField" for="baseUrl" hidden>Ollama base URL</label>
+              <input id="baseUrl" placeholder="http://localhost:11434" autocomplete="off" hidden />
 
-            <label class="field" for="apiKey">
-              <span>API key</span>
-              <span class="input-with-action">
+              <label for="apiKey">API key</label>
+              <div class="secret-field">
                 <input id="apiKey" type="password" placeholder="Paste key" autocomplete="off" />
-                <button id="apiKeyToggleBtn" class="inline-field-button" type="button" aria-label="Show API key">Show</button>
-              </span>
-            </label>
-          </div>
+                <button id="apiKeyToggleBtn" type="button" aria-label="Show API key">Show</button>
+              </div>
 
-          <div class="settings-row">
-            <button id="saveSettingsBtn" class="primary-button save-button" type="button">Save</button>
-            <div id="settingsStatus" class="status-line">Provider not saved yet.</div>
-          </div>
+              <div class="popover-actions">
+                <button id="saveSettingsBtn" class="save-settings-button" type="button">Save</button>
+                <span id="settingsStatus" class="settings-status">Not saved yet.</span>
+              </div>
 
-          <div id="codexSigninPanel" class="provider-tools" style="display:none;">
-            <div class="button-row">
-              <button id="codexLoginBtn" class="ghost-button" type="button">Open OpenAI Sign-In</button>
-              <button id="codexCheckBtn" class="ghost-button" type="button">Check Sign-In</button>
+              <div id="codexSigninPanel" class="signin-panel" hidden>
+                <button id="codexLoginBtn" type="button">Open OpenAI Sign-In</button>
+                <button id="codexCheckBtn" type="button">Check Sign-In</button>
+                <div id="codexSigninStatus" class="settings-status">Not checked yet.</div>
+              </div>
+
+              <div id="ollamaSetupPanel" class="signin-panel ollama-setup-panel" hidden>
+                <div id="ollamaSetupStatus" class="settings-status ollama-setup-status" role="status">
+                  Save the provider settings, then check Ollama.
+                </div>
+                <progress id="ollamaProgress" max="100" value="0" hidden></progress>
+                <button id="ollamaInstallBtn" type="button" hidden>Install Ollama</button>
+                <button id="ollamaCheckBtn" type="button">Check Ollama</button>
+                <button id="ollamaPullBtn" type="button" hidden>Download model</button>
+                <button id="ollamaCancelBtn" type="button" hidden>Cancel download</button>
+              </div>
             </div>
-            <div id="codexSigninStatus" class="status-line">Not checked yet.</div>
-          </div>
-
-          <div class="safety-policy" aria-label="Safety behavior">
-            <div class="policy-item">
-              <span class="mini-switch active" aria-hidden="true"></span>
-              <span>
-                <strong>Ask permission once per task</strong>
-                <small>Enabled by agent policy</small>
-              </span>
-            </div>
-            <div class="policy-item">
-              <span class="mini-switch active" aria-hidden="true"></span>
-              <span>
-                <strong>Explicit submit only</strong>
-                <small>Submit actions require direct instruction</small>
-              </span>
-            </div>
-          </div>
-        </div>
-      </details>
-
-      <main class="agent-card activity-card" aria-labelledby="activityHeading">
-        <div class="card-title-row">
-          <h2 id="activityHeading">Chat &amp; Activity</h2>
-        </div>
-
-        <div id="agentStateTitle" class="agent-state" role="status" aria-live="polite">Ready</div>
-
-        <section class="activity-section" aria-label="Agent activity">
-          <h3>Agent Activity</h3>
-          <ol id="activityTimeline" class="activity-timeline">
-            <li class="activity-entry">
-              <span class="activity-node" aria-hidden="true"></span>
-              <span class="activity-time">Now</span>
-              <span>Started new session</span>
-            </li>
-          </ol>
-        </section>
-
-        <div id="response" class="box message-panel response-log">Ready. Ask me to summarize, extract, compare, or take action on this page.</div>
-        <div id="actions" class="box actions-panel" style="display:none;"></div>
-        <button id="runBatchBtn" class="primary-button run-batch-button" type="button" style="display:none;">Run Batch</button>
-      </main>
-
-      <section class="composer-card" aria-label="Prompt composer">
-        <div id="attachmentTray" class="attachment-tray"></div>
-        <textarea id="task" placeholder="Ask about this page or describe an action..."></textarea>
-        <div class="composer-actions">
-          <div class="composer-left">
-            <button id="attachFileBtn" class="icon-button" type="button" title="Attach files" aria-label="Attach files">
-              <span class="attach-icon" aria-hidden="true"></span>
-              <span class="sr-only">Attach</span>
-            </button>
-            <input id="fileInput" class="file-input" type="file" multiple />
-
-            <label class="icon-toggle" for="includeScreenshot" title="Include screenshot">
-              <input id="includeScreenshot" type="checkbox" />
-              <span class="camera-icon" aria-hidden="true"></span>
-              <span class="sr-only">Include screenshot</span>
-            </label>
-
-            <button id="refreshBtn" class="ghost-button read-page-button" type="button">
-              <span class="eye-icon" aria-hidden="true"></span>
-              <span>Read Page</span>
-            </button>
-          </div>
-          <button id="askBtn" class="primary-action" type="button">Ask</button>
+          </details>
         </div>
       </section>
-
-      <details id="collectionDisclosure" class="collection-card">
-        <summary class="collection-summary">
-          <span>Collection Mode</span>
-          <span class="toggle-switch" aria-hidden="true"></span>
-        </summary>
-
-        <div class="collection-panel">
-          <div class="section-heading">
-            <div>
-              <h2>Run Setup</h2>
-              <p>Capture structured rows from the current website.</p>
-            </div>
-            <button id="collectionClearBtn" class="ghost-button" type="button">Clear Run</button>
-          </div>
-
-          <div class="form-grid">
-            <label class="field" for="collectionTask">
-              <span>Collection task</span>
-              <textarea id="collectionTask" placeholder="Example: Collect product names, prices, links, and availability from this site."></textarea>
-            </label>
-
-            <label class="field" for="collectionFields">
-              <span>Fields, optional</span>
-              <input id="collectionFields" placeholder="name, price, link, notes" />
-            </label>
-
-            <label class="field" for="collectionPlaybook">
-              <span>Playbook, optional</span>
-              <textarea id="collectionPlaybook" class="collection-playbook" placeholder="Paste Markdown playbook instructions here, or upload one below."></textarea>
-            </label>
-
-            <div class="button-row">
-              <button id="collectionPlaybookBtn" class="ghost-button" type="button">Upload Playbook</button>
-              <input id="collectionPlaybookFile" class="file-input" type="file" accept=".md,.txt,text/markdown,text/plain" />
-            </div>
-
-            <div class="limit-grid">
-              <label class="field" for="limitSteps"><span>Steps</span><input id="limitSteps" type="number" min="1" value="250" /></label>
-              <label class="field" for="limitRows"><span>Rows</span><input id="limitRows" type="number" min="1" value="500" /></label>
-              <label class="field" for="limitUrls"><span>URLs</span><input id="limitUrls" type="number" min="1" value="100" /></label>
-              <label class="field" for="limitNoProgress"><span>No progress</span><input id="limitNoProgress" type="number" min="1" value="10" /></label>
-              <label class="field" for="limitRuntime"><span>Minutes</span><input id="limitRuntime" type="number" min="1" value="30" /></label>
-            </div>
-
-            <label class="checkbox-line" for="reviewFirstRecord">
-              <input id="reviewFirstRecord" type="checkbox" checked />
-              <span>Review after first extracted record</span>
-            </label>
-
-            <div class="button-row collection-actions">
-              <button id="collectionStartBtn" class="primary-button" type="button">Start Collection</button>
-              <button id="collectionStopBtn" class="ghost-button" type="button" disabled>Stop</button>
-              <button id="collectionApproveBtn" class="ghost-button" type="button" style="display:none;">Approve First Record</button>
-              <button id="collectionDownloadBtn" class="ghost-button" type="button" disabled>Download .md</button>
-            </div>
-          </div>
-
-          <div id="collectionStatus" class="status-line">Idle.</div>
-
-          <div class="collection-status-grid">
-            <div class="metric"><div class="metric-label">Steps</div><div id="metricSteps" class="metric-value">0</div></div>
-            <div class="metric"><div class="metric-label">Rows</div><div id="metricRows" class="metric-value">0</div></div>
-            <div class="metric"><div class="metric-label">URLs</div><div id="metricUrls" class="metric-value">0</div></div>
-            <div class="metric"><div class="metric-label">Elapsed</div><div id="metricElapsed" class="metric-value">0s</div></div>
-            <div class="metric"><div class="metric-label">Current URL</div><div id="metricCurrentUrl" class="metric-value">-</div></div>
-            <div class="metric"><div class="metric-label">Last action</div><div id="metricLastAction" class="metric-value">-</div></div>
-          </div>
-
-          <div id="collectionRowsPreview" class="rows-preview" style="display:none;"></div>
-          <div id="collectionLog" class="collection-log">No collection run yet.</div>
-        </div>
-      </details>
     </div>
 
+    <script src="provider-model-utils.js"></script>
+    <script src="action-utils.js"></script>
+    <script src="agent-loop-utils.js"></script>
+    <script src="agent-memory-utils.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>
