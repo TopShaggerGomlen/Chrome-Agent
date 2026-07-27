@@ -46,9 +46,11 @@ test("patient queue accepts valid records and rejects duplicate or malformed row
   const parsed = parsePatientQueue("123,2026-01-05,first\n456,2026-02-28\n123,2026-01-05,other\n789,2026-02-31");
   assert.equal(parsed.records.length, 2);
   assert.equal(parsed.records[0].id, "first");
+  assert.equal(parsed.records[0].mrn, "123");
   assert.match(parsed.records[1].id, /^patient_/);
   assert.deepEqual(parsed.errors.map((entry) => entry.line), [3, 4]);
   assert.throws(() => assertValidPatientQueue("123,invalid"), /Invalid patient queue/);
+  assert.match(parsePatientQueue(",2026-01-05").errors[0].message, /URN is required/);
 });
 
 test("typed fields enforce values, evidence provenance, and required fields", () => {
@@ -149,8 +151,10 @@ test("run store persists atomically and exporters preserve audit provenance", as
     assert.equal((await store.load("run_test")).status, "stopped");
 
     const csv = exportRunToCsv(saved, { fieldSchema: { K: UROLITHIASIS_FIELD_SCHEMA.K } });
+    assert.match(csv, /^record_id,external_id,urn,surgery_date,K/);
     assert.match(csv, /"123,45"/);
     const markdown = exportRecordToMarkdown(record, { fieldSchema: { K: UROLITHIASIS_FIELD_SCHEMA.K } });
+    assert.match(markdown, /- URN: 123,45/);
     assert.match(markdown, /Lab 123/);
   } finally {
     await rm(rootDir, { recursive: true, force: true });

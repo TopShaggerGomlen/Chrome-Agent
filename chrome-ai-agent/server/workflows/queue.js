@@ -15,14 +15,14 @@ export function patientRecordId({ mrn, surgeryDate, externalId }) {
 }
 
 /**
- * Parse a deliberately small queue format: MRN,YYYY-MM-DD[,externalId].
+ * Parse a deliberately small queue format: URN,YYYY-MM-DD[,externalId].
  * CSV quoting is intentionally unsupported so a pasted queue cannot silently
  * change how patients are identified.
  */
 export function parsePatientQueue(input) {
   const records = [];
   const errors = [];
-  const mrnAndDate = new Set();
+  const urnAndDate = new Set();
   const externalIds = new Set();
   const lines = String(input ?? "").replace(/^\uFEFF/, "").split(/\r?\n/);
 
@@ -33,13 +33,13 @@ export function parsePatientQueue(input) {
 
     const cells = line.split(",").map((cell) => cell.trim());
     if (cells.length < 2 || cells.length > 3) {
-      errors.push({ line: lineNumber, message: "Expected MRN,YYYY-MM-DD[,externalId]." });
+      errors.push({ line: lineNumber, message: "Expected URN,YYYY-MM-DD[,externalId]." });
       continue;
     }
 
-    const [mrn, surgeryDate, externalId = ""] = cells;
-    if (!mrn) {
-      errors.push({ line: lineNumber, message: "MRN is required." });
+    const [urn, surgeryDate, externalId = ""] = cells;
+    if (!urn) {
+      errors.push({ line: lineNumber, message: "URN is required." });
       continue;
     }
     if (!isCalendarDate(surgeryDate)) {
@@ -47,9 +47,9 @@ export function parsePatientQueue(input) {
       continue;
     }
 
-    const pair = `${mrn}\u0000${surgeryDate}`;
-    if (mrnAndDate.has(pair)) {
-      errors.push({ line: lineNumber, message: "MRN and surgery date duplicate an earlier queue record." });
+    const pair = `${urn}\u0000${surgeryDate}`;
+    if (urnAndDate.has(pair)) {
+      errors.push({ line: lineNumber, message: "URN and surgery date duplicate an earlier queue record." });
       continue;
     }
     if (externalId && externalIds.has(externalId)) {
@@ -57,11 +57,12 @@ export function parsePatientQueue(input) {
       continue;
     }
 
-    mrnAndDate.add(pair);
+    urnAndDate.add(pair);
     if (externalId) externalIds.add(externalId);
     records.push({
-      id: patientRecordId({ mrn, surgeryDate, externalId }),
-      mrn,
+      id: patientRecordId({ mrn: urn, surgeryDate, externalId }),
+      // Keep the persisted key for compatibility with existing saved runs.
+      mrn: urn,
       surgeryDate,
       ...(externalId ? { externalId } : {}),
       queueIndex: records.length,

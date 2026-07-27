@@ -1575,7 +1575,7 @@ function renderWorkflowPreview() {
   const fields = ["K", "M", "N", "AF", "AI", "AL", "Y", "CS", "CT", "CN"];
   const table = document.createElement("table");
   const header = document.createElement("tr");
-  for (const label of ["MRN", "Surgery", "Phase", ...fields]) {
+  for (const label of ["URN", "Surgery", "Phase", ...fields]) {
     const th = document.createElement("th");
     th.textContent = label;
     header.appendChild(th);
@@ -1613,7 +1613,7 @@ function renderWorkflowRun() {
   workflowDeleteBtn.disabled = !hasRun || workflowRun.status === "active";
 
   if (!hasRun) {
-    workflowSummary.textContent = "Paste MRN,YYYY-MM-DD[,externalId] records to begin.";
+    workflowSummary.textContent = "Paste URN,YYYY-MM-DD[,externalId] records to begin.";
   } else {
     const active = workflowCurrentRecord();
     const complete = workflowRun.records.filter(record => record.phase === "review" || record.phase === "complete").length;
@@ -1735,7 +1735,7 @@ async function readWorkflowSnapshot() {
 }
 
 function workflowActionWithVariables(action, record, snapshot) {
-  const text = action?.text === "{{MRN}}" ? record.mrn : action?.text;
+  const text = ["{{URN}}", "{{MRN}}"].includes(action?.text) ? record.mrn : action?.text;
   return bindActionToSnapshot({ ...action, text }, snapshot);
 }
 

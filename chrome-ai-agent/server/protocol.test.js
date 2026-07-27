@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { DiagnosticsRegistry, sanitizeDiagnosticEvent } from "./observability.js";
 import { WorkflowContextCache } from "./workflows/context-cache.js";
-import { trakCarePhaseFieldIds } from "./workflows/trakcare-adapter.js";
+import { trakCarePhaseFieldIds, trakCarePhaseInstruction } from "./workflows/trakcare-adapter.js";
 import { assertPhaseFieldAllowed, assertSingleWorkflowAction } from "./workflows/workflow-protocol.js";
 import { assertPromptByteBudget, collectionPlaybookForPrompt } from "./workflows/prompt-policy.js";
 import { publicWorkflowPolicy, workflowAdapterFor } from "./workflows/workflow-adapters.js";
@@ -27,6 +27,8 @@ test("workflow prompts include only phase-relevant field state", () => {
   assert.deepEqual(trakCarePhaseFieldIds("patient_search", ["K", "BF"]), []);
   assert.deepEqual(trakCarePhaseFieldIds("radiology", ["K", "BF"]), ["BF", "BG", "BH", "AL", "CS", "CT", "CU", "CV", "CW"]);
   assert.deepEqual(trakCarePhaseFieldIds("validation", ["K", "BF"]), ["K", "BF"]);
+  assert.match(trakCarePhaseInstruction("patient_search"), /\{\{URN\}\}/);
+  assert.doesNotMatch(trakCarePhaseInstruction("patient_search"), /\{\{MRN\}\}/);
 });
 
 test("generic workflow profiles can define phases, fields, and viewer policy without TrakCare code", () => {

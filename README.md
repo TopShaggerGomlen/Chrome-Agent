@@ -197,7 +197,7 @@ Use **Download .md** to export the collected rows, warnings, run summary, and so
 
 ## Workflow Mode
 
-Workflow Mode is the resumable, evidence-backed path for structured records. Its first profile is the Urolithiasis extraction workflow. Paste one patient per line as `MRN,YYYY-MM-DD[,externalId]`, then choose **Run First Patient**. The first record pauses only when it is ready for review; unresolved fields remain flagged with their reason. **Approve & Continue** runs the remaining queue, and **Stop** saves the local run after the current action.
+Workflow Mode is the resumable, evidence-backed path for structured records. Its first profile is the Urolithiasis extraction workflow. Paste one patient per line as `URN,YYYY-MM-DD[,externalId]`, then choose **Run First Patient**. The first record pauses only when it is ready for review; unresolved fields remain flagged with their reason. **Approve & Continue** runs the remaining queue, and **Stop** saves the local run after the current action.
 
 Workflow runs persist locally under `server/.workflow-runs/` until deleted from the side panel. CSV and Markdown exports include typed values and evidence audit. Direct Excel reading/writing and workbook sync are intentionally deferred.
 
@@ -253,7 +253,7 @@ Ask replies return as one schema-validated plan. Opt-in screenshot context is se
 
 ### OpenAI sign-in through Codex CLI
 
-Uses the local Codex CLI. The backend includes the npm `@openai/codex` CLI dependency and prefers that local project copy before falling back to a `codex` command on PATH. This mode is experimental and local-only.
+Uses the local Codex CLI. The backend includes the npm `@openai/codex` CLI dependency and prefers that local project copy before falling back to a `codex` command on PATH. Backend planning runs with Codex's read-only sandbox and skips the Git-repository check so downloaded, non-Git installations work. This mode is experimental and local-only.
 
 The side panel also includes **Open OpenAI Sign-In** when this provider is selected. That button asks the backend to start `codex login --device-auth`, opens a sign-in helper tab, and shows a confirmation message after the Codex CLI login is complete. Use **Check Sign-In** if you finished the browser flow and want to verify the CLI can run.
 

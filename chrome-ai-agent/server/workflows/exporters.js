@@ -7,7 +7,7 @@ function csvCell(value) {
 
 export function exportRunToCsv(run, { fieldSchema = {} } = {}) {
   const fields = Object.keys(fieldSchema);
-  const header = ["record_id", "external_id", "mrn", "surgery_date", ...fields];
+  const header = ["record_id", "external_id", "urn", "surgery_date", ...fields];
   const lines = [header.map(csvCell).join(",")];
   for (const record of run.records ?? []) {
     const row = [record.id, record.externalId ?? "", record.mrn, record.surgeryDate, ...fields.map((field) => fieldDisplayValue(record.fields?.[field]))];
@@ -25,7 +25,7 @@ export function exportRecordToMarkdown(record, { fieldSchema = {} } = {}) {
   const lines = [
     `## Record ${record.id}`,
     "",
-    `- MRN: ${record.mrn}`,
+    `- URN: ${record.mrn}`,
     `- Surgery date: ${record.surgeryDate}`,
     `- Phase: ${record.phase}`,
     "",

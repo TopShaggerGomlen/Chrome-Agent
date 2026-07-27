@@ -14,7 +14,7 @@ const PHASE_FIELDS = Object.freeze({
 });
 
 export const TRAKCARE_PHASE_HINTS = Object.freeze({
-  patient_search: "Open the patient episode search and locate the URN field. Type only {{MRN}}, search, and verify the patient banner before continuing.",
+  patient_search: "Open the patient episode search and locate the URN field. Type only {{URN}}, search, and verify the patient banner before continuing.",
   chartbook: "Open Encounter Record and Chartbook. Confirm the patient banner before collecting data.",
   comorbidities: "Read Active Problems and Anaesthesia Clearance comments. Capture evidence; do not infer diagnoses.",
   laboratory: "Use Lab Results with targeted searches for A1c, urine culture, urine examination, and creatinine. Keep collection/result dates as evidence.",

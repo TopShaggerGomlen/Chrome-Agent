@@ -70,7 +70,7 @@ export function createFieldValue({ status = FieldStatus.UNRESOLVED, value, type 
 
 export function createWorkflowRecord(input = {}) {
   if (!input.id || !input.mrn || !isCalendarDate(String(input.surgeryDate))) {
-    throw new Error("Workflow record requires id, MRN, and surgeryDate.");
+    throw new Error("Workflow record requires id, URN, and surgeryDate.");
   }
   return {
     id: String(input.id),

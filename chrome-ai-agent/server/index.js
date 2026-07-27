@@ -28,6 +28,7 @@ import { applyFirstRecordCheckpoint } from "./workflows/checkpoint.js";
 import { publicWorkflowPolicy, workflowAdapterFor } from "./workflows/workflow-adapters.js";
 import { DiagnosticsRegistry, correlationId } from "./observability.js";
 import { createRuntimeProviderDriver, runtimeProviderMetadata, runtimeProviderStatus } from "./providers/runtime.js";
+import { buildCodexExecArgs } from "./codex-cli.js";
 import { WorkbookService } from "./workbooks/service.js";
 import { createWorkbookRouter } from "./routes/workbook.js";
 import { AuditStore } from "./workbooks/audit-store.js";
@@ -1266,9 +1267,9 @@ function buildCollectionPrompt({ task, fields, playbook, limits, runState, page,
 
 function redactWorkflowText(value, record) {
   let text = String(value || "");
-  if (record?.mrn) text = text.replaceAll(record.mrn, "[REDACTED_MRN]");
+  if (record?.mrn) text = text.replaceAll(record.mrn, "[REDACTED_URN]");
   text = text
-    .replace(/\b(?:MRN|URN|medical record number)\s*[:#-]?\s*[A-Za-z0-9-]+/gi, "[REDACTED_MRN]")
+    .replace(/\b(?:MRN|URN|medical record number)\s*[:#-]?\s*[A-Za-z0-9-]+/gi, "[REDACTED_URN]")
     .replace(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[REDACTED_EMAIL]")
     .replace(/\b(?:\+?\d[\d\s().-]{7,}\d)\b/g, "[REDACTED_PHONE]")
     .replace(/\b(?:patient name|name|date of birth|dob)\s*:\s*[^\n]{1,100}/gi, match => `${match.split(":")[0]}: [REDACTED]`);
@@ -1305,7 +1306,7 @@ function buildWorkflowPrompt({ profile, record, page, redactIdentifiers = false 
     "The current workflow is sensitive: do not request screenshots, passwords, secrets, write controls, Save, Update, Submit, or destructive actions.",
     "Only emit a field when direct visible evidence supports it. Include a concise evidence snippet and source name for every found field.",
     "Use ISO dates (YYYY-MM-DD), booleans as 0 or 1, and N/A only when the workflow rule explicitly permits it.",
-    "When searching for the patient, use the literal text {{MRN}} rather than requesting or reproducing the patient identifier.",
+    "When searching for the patient, use the literal text {{URN}} rather than requesting or reproducing the patient identifier.",
     "Do not infer missing values. When the patient workflow is done, emit an unresolved entry with a concrete reason for every allowed field still lacking evidence.",
     "Return exactly one browser action in action, or null. After navigation, wait for the next observation instead of batching follow-up clicks.",
     `Adapter guidance for this phase: ${adapter.phaseInstruction(profile, record.phase)}`,
@@ -1550,19 +1551,11 @@ function sendSse(res, event, data) {
 
 function runCodexExec({ settings, prompt, outputPath, signal }) {
   return new Promise((resolve, reject) => {
-    const args = [
-      ...settings.codexBaseArgs,
-      "exec",
-      "--sandbox",
-      "read-only",
-      "--model",
-      settings.codexModel,
-      "--color",
-      "never",
-      "--output-last-message",
-      outputPath,
-      "-"
-    ];
+    const args = buildCodexExecArgs({
+      baseArgs: settings.codexBaseArgs,
+      model: settings.codexModel,
+      outputPath
+    });
     const child = spawn(settings.codexCommand, args, {
       cwd: __dirname,
       windowsHide: true,
@@ -1818,7 +1811,7 @@ app.post("/workflow-runs", async (req, res) => {
     let workbookMeta = {};
     if (req.body?.workbookId) {
       const workbookQueue = await workbookService.patients({ workbookId: req.body.workbookId });
-      // Convert workbook rows into the strict queue format (MRN/date), then
+      // Convert workbook rows into the strict queue format (identifier/date), then
       // restore workbook identity metadata without passing objects to the
       // string-only queue parser.
       const queueLines = workbookQueue.patients.map(p => `${String(p.mrn).trim()},${String(p.surgeryDate).trim()}`).join("\n");

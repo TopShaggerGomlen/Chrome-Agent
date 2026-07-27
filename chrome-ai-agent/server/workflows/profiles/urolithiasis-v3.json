@@ -4,7 +4,7 @@
   "displayName": "Urolithiasis clinical extraction",
   "adapterId": "trakcare-chartbook",
   "dataClassification": "sensitive",
-  "queueFormat": "MRN,YYYY-MM-DD[,externalId]",
+  "queueFormat": "URN,YYYY-MM-DD[,externalId]",
   "mode": "read_only",
   "cloudPolicy": {
     "requiresSavedConsent": true,
