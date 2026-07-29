@@ -29,6 +29,42 @@ const fixtureServer = http.createServer((req, res) => {
 
   if (url.pathname === "/health") return send(res, 200, "text/plain", "ok");
 
+  if (url.pathname === "/page-contract/child") {
+    return send(res, 200, "text/html", html(
+      "Synthetic child workspace",
+      `<nav aria-label="Clinical sections"><a id="laboratory-tab" role="tab" aria-selected="true" href="/page-contract/child">Laboratory</a></nav>
+       <div id="scroll-pane" style="height:80px;overflow:auto"><div style="height:400px"><button id="nested-action" disabled>Open details</button></div></div>
+       <label><input id="selected-flag" type="checkbox" checked> Selected flag</label>
+       <label for="readonly-field">Readonly field</label><input id="readonly-field" readonly value="SYN-CHILD-SECRET">
+       <div id="shadow-host"></div>
+       <dialog open aria-label="Synthetic review"><button id="dialog-close">Close</button></dialog>`,
+      `const root = document.querySelector('#shadow-host').attachShadow({ mode: 'open' });
+       root.innerHTML = '<button id="shadow-action" aria-expanded="false">Shadow action</button>';`
+    ));
+  }
+
+  if (url.pathname === "/page-contract/complex") {
+    return send(res, 200, "text/html", html(
+      "Synthetic TrakCare - Patient Episode Search",
+      `<header id="patient-banner">Patient SYN-999999 — synthetic diagnosis</header>
+       <main>
+         <h1>Patient Episode Search</h1>
+         <form id="patient-search-form">
+           <label for="urn-generated-42">URN</label>
+           <input id="urn-generated-42" name="URNLookup" value="SYN-999999">
+           <input id="find-generated-42" type="button" name="FindAction" value="Find">
+           <label for="secret-password">Password</label>
+           <input id="secret-password" type="password" value="synthetic-secret">
+         </form>
+         <table>
+           <thead><tr><th>Date</th><th>Result</th></tr></thead>
+           <tbody><tr><td>29/07/2026</td><td>Synthetic clinical result</td></tr></tbody>
+         </table>
+         <iframe title="patient workspace" src="/page-contract/child"></iframe>
+       </main>`
+    ));
+  }
+
   if (url.pathname === "/page-a" || url.pathname === "/page-b") {
     const label = url.pathname === "/page-a" ? "A" : "B";
     return send(res, 200, "text/html", html(

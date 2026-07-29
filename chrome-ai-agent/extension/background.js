@@ -1,3 +1,5 @@
+importScripts("page-contract-core.js");
+
 const SCREENSHOT_MAX_WIDTH = 1200;
 const SCREENSHOT_MAX_HEIGHT = 1200;
 const SCREENSHOT_QUALITY = 0.72;
@@ -53,6 +55,8 @@ const committedDocuments = new Map();
 // PACS-looking title.
 const viewerLeases = new Map();
 const visualCaptures = new Map();
+const pageContractCaptures = new Map();
+const PAGE_CONTRACT_TOKEN_TTL_MS = 5 * 60 * 1000;
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
@@ -1630,7 +1634,201 @@ async function dismissAlertInTarget(message) {
   }
 }
 
+function pageContractCaptureState(token) {
+  const state = pageContractCaptures.get(String(token || ""));
+  if (!state || Date.now() - state.startedAtMs > PAGE_CONTRACT_TOKEN_TTL_MS) {
+    if (state) pageContractCaptures.delete(state.token);
+    throw new Error("Page-contract capture token is expired or invalid.");
+  }
+  return state;
+}
+
+function pruneExpiredPageContractCaptures(now = Date.now()) {
+  for (const [token, state] of pageContractCaptures) {
+    if (now - state.startedAtMs > PAGE_CONTRACT_TOKEN_TTL_MS) pageContractCaptures.delete(token);
+  }
+}
+
+function pageContractFrameDepth(frame, byId) {
+  let depth = 0;
+  let current = frame;
+  const visited = new Set([frame.frameId]);
+  while (Number.isInteger(current?.parentFrameId) && current.parentFrameId >= 0 && depth < 128) {
+    if (visited.has(current.parentFrameId)) break;
+    visited.add(current.parentFrameId);
+    current = byId.get(current.parentFrameId);
+    depth += 1;
+  }
+  return depth;
+}
+
+function pageContractFrameDescriptor(frame, byId) {
+  return {
+    frameId: frame.frameId,
+    parentFrameId: Number.isInteger(frame.parentFrameId) ? frame.parentFrameId : -1,
+    documentId: String(frame.documentId || ""),
+    depth: pageContractFrameDepth(frame, byId),
+    url: globalThis.ChromeAgentPageContractCore.redactUrl(frame.url || "")
+  };
+}
+
+async function beginPageContractCapture(message = {}) {
+  pruneExpiredPageContractCaptures();
+  const tab = await getActiveTab();
+  if (!Number.isInteger(tab?.id)) throw new Error("No active tab found.");
+
+  let discovered = await getAllFrames(tab.id);
+  if (!discovered.length) {
+    discovered = [{ frameId: 0, parentFrameId: -1, documentId: "", url: tab.url || "" }];
+  }
+  const discoveredCount = discovered.length;
+  const retained = discovered.slice(0, globalThis.ChromeAgentPageContractCore.LIMITS.maxFrames);
+  const byId = new Map(retained.map(frame => [frame.frameId, frame]));
+  retained.sort((left, right) =>
+    pageContractFrameDepth(left, byId) - pageContractFrameDepth(right, byId) ||
+    left.frameId - right.frameId
+  );
+  const top = retained.find(frame => frame.frameId === 0) || retained[0];
+  const token = crypto.randomUUID();
+  const startedAtMs = Date.now();
+  const state = {
+    token,
+    tabId: tab.id,
+    topDocumentId: String(top?.documentId || currentDocumentId(tab.id, 0, top) || ""),
+    topUrl: String(top?.url || tab.url || ""),
+    frames: new Map(retained.map(frame => [frame.frameId, frame])),
+    startedAtMs
+  };
+  pageContractCaptures.set(token, state);
+
+  return {
+    captureToken: token,
+    requestedLabel: globalThis.ChromeAgentPageContractCore.normalizeText(message.requestedLabel, 160),
+    target: {
+      tabId: tab.id,
+      documentId: state.topDocumentId,
+      url: globalThis.ChromeAgentPageContractCore.redactUrl(state.topUrl)
+    },
+    frames: retained.map(frame => pageContractFrameDescriptor(frame, byId)),
+    frameCoverage: {
+      discovered: discoveredCount,
+      retained: retained.length,
+      omitted: Math.max(0, discoveredCount - retained.length)
+    },
+    limits: {
+      maxFrames: globalThis.ChromeAgentPageContractCore.LIMITS.maxFrames,
+      maxElements: globalThis.ChromeAgentPageContractCore.LIMITS.maxElements
+    },
+    startedAt: new Date(startedAtMs).toISOString()
+  };
+}
+
+async function getPageContractCaptureFrame(message = {}) {
+  const state = pageContractCaptureState(message.captureToken);
+  const frameId = Number(message.frameId);
+  const frame = state.frames.get(frameId);
+  if (!frame) throw new Error("Requested frame is not part of this page-contract capture.");
+  const remainingElements = Math.max(0, Math.min(
+    globalThis.ChromeAgentPageContractCore.LIMITS.maxElements,
+    Math.floor(Number(message.remainingElements) || 0)
+  ));
+  const descriptor = pageContractFrameDescriptor(frame, state.frames);
+
+  try {
+    const contract = await tabsSendMessage(state.tabId, {
+      type: "GET_PAGE_CONTRACT_FRAME",
+      options: {
+        captureId: state.token,
+        maxElements: remainingElements
+      }
+    }, { frameId });
+    if (!contract || contract.captureId !== state.token) {
+      throw new Error("Frame returned a mismatched capture identity.");
+    }
+    return { ...descriptor, status: "accessible", frame: contract };
+  } catch (error) {
+    return {
+      ...descriptor,
+      status: "inaccessible",
+      warning: {
+        code: "frame_unavailable",
+        message: String(error?.message || "Frame content script was unavailable.").slice(0, 300)
+      }
+    };
+  }
+}
+
+async function finishPageContractCapture(message = {}) {
+  const state = pageContractCaptureState(message.captureToken);
+  try {
+    const tab = await tabsGet(state.tabId);
+    const frames = await getAllFrames(state.tabId);
+    const top = frames.find(frame => frame.frameId === 0) || frames[0];
+    const currentUrl = String(top?.url || tab?.url || "");
+    const currentId = String(top?.documentId || currentDocumentId(state.tabId, 0, top) || "");
+    const documentChanged = Boolean(state.topDocumentId && currentId && state.topDocumentId !== currentId);
+    if (!tab || currentUrl !== state.topUrl || documentChanged) {
+      throw new Error("The target document changed during capture. Retry the current state.");
+    }
+    return {
+      ok: true,
+      target: {
+        tabId: state.tabId,
+        documentId: currentId,
+        url: globalThis.ChromeAgentPageContractCore.redactUrl(currentUrl)
+      },
+      finishedAt: nowIso()
+    };
+  } finally {
+    pageContractCaptures.delete(state.token);
+  }
+}
+
+function cancelPageContractCapture(message = {}) {
+  const removed = pageContractCaptures.delete(String(message.captureToken || ""));
+  return { ok: true, removed };
+}
+
+async function getPageContractSuggestedLabel() {
+  const tab = await getActiveTab();
+  if (!Number.isInteger(tab?.id)) throw new Error("No active tab found.");
+  return tabsSendMessage(tab.id, { type: "GET_PAGE_CONTRACT_LABEL" }, { frameId: 0 });
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "GET_PAGE_CONTRACT_SUGGESTED_LABEL") {
+    getPageContractSuggestedLabel()
+      .then(sendResponse)
+      .catch(error => sendResponse({ error: error.message || "Could not suggest a page-contract label." }));
+    return true;
+  }
+
+  if (message?.type === "BEGIN_PAGE_CONTRACT_CAPTURE") {
+    beginPageContractCapture(message)
+      .then(sendResponse)
+      .catch(error => sendResponse({ error: error.message || "Could not begin page-contract capture." }));
+    return true;
+  }
+
+  if (message?.type === "GET_PAGE_CONTRACT_CAPTURE_FRAME") {
+    getPageContractCaptureFrame(message)
+      .then(sendResponse)
+      .catch(error => sendResponse({ error: error.message || "Could not collect page-contract frame." }));
+    return true;
+  }
+
+  if (message?.type === "FINISH_PAGE_CONTRACT_CAPTURE") {
+    finishPageContractCapture(message)
+      .then(sendResponse)
+      .catch(error => sendResponse({ error: error.message || "Could not finish page-contract capture." }));
+    return true;
+  }
+
+  if (message?.type === "CANCEL_PAGE_CONTRACT_CAPTURE") {
+    sendResponse(cancelPageContractCapture(message));
+    return false;
+  }
+
   if (message?.type === "BEGIN_EXTERNAL_VIEWER_OPEN" || message?.type === "BEGIN_VIEWER_LEASE") {
     beginViewerLease(message)
       .then(sendResponse)

@@ -76,6 +76,16 @@ const workflowDeleteBtn = document.getElementById("workflowDeleteBtn");
 const workflowStatus = document.getElementById("workflowStatus");
 const workflowSummary = document.getElementById("workflowSummary");
 const workflowPreview = document.getElementById("workflowPreview");
+const pageContractDisclosure = document.getElementById("pageContractDisclosure");
+const pageContractLabelInput = document.getElementById("pageContractLabel");
+const pageContractSuggestedLabel = document.getElementById("pageContractSuggestedLabel");
+const pageContractCaptureBtn = document.getElementById("pageContractCaptureBtn");
+const pageContractDownloadBtn = document.getElementById("pageContractDownloadBtn");
+const pageContractClearBtn = document.getElementById("pageContractClearBtn");
+const pageContractStatus = document.getElementById("pageContractStatus");
+const pageContractProgress = document.getElementById("pageContractProgress");
+const pageContractSummary = document.getElementById("pageContractSummary");
+const pageContractList = document.getElementById("pageContractList");
 const workbookAliasInput = document.getElementById("workbookAlias");
 const workbookPathInput = document.getElementById("workbookPath");
 const workbookStatusBtn = document.getElementById("workbookStatusBtn");
@@ -132,6 +142,12 @@ let workbookPatients = [];
 let workbookPreviewData = null;
 const workflowContextStates = new Map();
 const workflowVisualFallbackStates = new Set();
+let pageContractStore = null;
+let pageContractSession = null;
+let pageContractCaptures = [];
+let pageContractSuggestedText = "";
+let pageContractUnpersistedCapture = null;
+let pageContractBusy = false;
 
 function setBusy(isBusy) {
   document.body.classList.toggle("is-busy", isBusy);
@@ -2256,6 +2272,277 @@ async function sendToBackground(message) {
   }
 }
 
+function pageContractAllCaptures() {
+  return pageContractUnpersistedCapture
+    ? [...pageContractCaptures, pageContractUnpersistedCapture]
+    : [...pageContractCaptures];
+}
+
+function setPageContractBusy(busy) {
+  pageContractBusy = Boolean(busy);
+  if (pageContractCaptureBtn) pageContractCaptureBtn.disabled = pageContractBusy;
+  if (pageContractDownloadBtn) {
+    pageContractDownloadBtn.disabled = pageContractBusy || !pageContractAllCaptures().length;
+  }
+  if (pageContractClearBtn) {
+    pageContractClearBtn.disabled = pageContractBusy || !pageContractAllCaptures().length;
+  }
+}
+
+function renderPageContractSession() {
+  if (!pageContractList || !pageContractSummary) return;
+  const captures = pageContractAllCaptures().sort((left, right) =>
+    Number(left.sequence || 0) - Number(right.sequence || 0)
+  );
+  pageContractList.textContent = "";
+  if (!captures.length) {
+    const empty = document.createElement("li");
+    empty.className = "history-empty";
+    empty.textContent = "No page states captured.";
+    pageContractList.appendChild(empty);
+  } else {
+    for (const capture of captures) {
+      const summary = capture.summary || ChromeAgentPageContractCore.captureSummary(capture);
+      const item = document.createElement("li");
+      item.className = "page-contract-item";
+      item.dataset.captureId = capture.id;
+
+      const copy = document.createElement("div");
+      copy.className = "page-contract-item-copy";
+      const label = capture.label || capture.suggestedLabel || `Capture ${capture.sequence}`;
+      copy.textContent = `${capture.sequence}. ${label}\n${summary.frameCount} frames · ${summary.elementCount} elements · ${summary.warningCount} warnings`;
+
+      const remove = document.createElement("button");
+      remove.className = "ghost-button compact-button";
+      remove.type = "button";
+      remove.dataset.action = "remove";
+      remove.dataset.removeCaptureId = capture.id;
+      remove.textContent = "Remove";
+
+      item.append(copy, remove);
+      pageContractList.appendChild(item);
+    }
+  }
+  const count = captures.length;
+  const frameCount = captures.reduce((total, capture) => total + Number(capture.summary?.frameCount || capture.frames?.length || 0), 0);
+  const elementCount = captures.reduce((total, capture) =>
+    total + Number(capture.summary?.elementCount || 0), 0
+  );
+  pageContractSummary.textContent = `${count} ${count === 1 ? "capture" : "captures"} · ${frameCount} frames · ${elementCount} elements`;
+  setPageContractBusy(pageContractBusy);
+}
+
+async function suggestPageContractLabel() {
+  if (!pageContractSuggestedLabel || pageContractBusy) return;
+  const result = await sendToBackground({ type: "GET_PAGE_CONTRACT_SUGGESTED_LABEL" });
+  if (result?.error) {
+    pageContractSuggestedLabel.textContent = `Label suggestion unavailable: ${result.error}`;
+    return;
+  }
+  pageContractSuggestedText = ChromeAgentPageContractCore.normalizeText(result?.suggestedLabel, 160);
+  pageContractSuggestedLabel.textContent = pageContractSuggestedText
+    ? `Suggested: ${pageContractSuggestedText}`
+    : "No safe structural label was found; enter one optionally.";
+  if (pageContractLabelInput && !pageContractLabelInput.value) {
+    pageContractLabelInput.placeholder = pageContractSuggestedText || "patient-search";
+  }
+}
+
+function pageContractWarningList(begin, frames) {
+  const warnings = [];
+  if (begin.frameCoverage?.omitted) {
+    warnings.push({
+      code: "frame_limit_reached",
+      discovered: begin.frameCoverage.discovered,
+      retained: begin.frameCoverage.retained,
+      omitted: begin.frameCoverage.omitted
+    });
+  }
+  for (const frame of frames) {
+    if (frame.warning) warnings.push({ ...frame.warning, frameId: frame.frameId });
+    for (const warning of frame.warnings || []) warnings.push({ ...warning, frameId: frame.frameId });
+    if (frame.truncation?.elementLimitReached) {
+      warnings.push({
+        code: "element_limit_reached",
+        frameId: frame.frameId,
+        ...frame.truncation
+      });
+    }
+  }
+  return warnings;
+}
+
+async function captureCurrentPageContract() {
+  if (!pageContractStore || !pageContractSession || pageContractBusy) return;
+  setPageContractBusy(true);
+  pageContractProgress.hidden = false;
+  pageContractProgress.max = 1;
+  pageContractProgress.value = 0;
+  setStatusLine(pageContractStatus, "Starting page-contract capture...");
+  let captureToken = "";
+
+  try {
+    const requestedLabel = ChromeAgentPageContractCore.normalizeText(pageContractLabelInput?.value, 160);
+    const begun = await sendToBackground({
+      type: "BEGIN_PAGE_CONTRACT_CAPTURE",
+      requestedLabel
+    });
+    if (begun?.error) throw new Error(begun.error);
+    captureToken = begun.captureToken;
+    pageContractProgress.max = Math.max(1, begun.frames.length);
+
+    const frames = [];
+    let remainingElements = begun.limits.maxElements;
+    for (let index = 0; index < begun.frames.length; index += 1) {
+      setStatusLine(pageContractStatus, `Capturing frame ${index + 1} of ${begun.frames.length}...`);
+      const result = await sendToBackground({
+        type: "GET_PAGE_CONTRACT_CAPTURE_FRAME",
+        captureToken,
+        frameId: begun.frames[index].frameId,
+        remainingElements
+      });
+      if (result?.error) throw new Error(result.error);
+      if (result.status === "accessible" && result.frame) {
+        const { frame, ...descriptor } = result;
+        const combined = { ...descriptor, ...frame };
+        frames.push(combined);
+        remainingElements = Math.max(0, remainingElements - (combined.elements?.length || 0));
+      } else {
+        frames.push(result);
+      }
+      pageContractProgress.value = index + 1;
+    }
+
+    const finished = await sendToBackground({
+      type: "FINISH_PAGE_CONTRACT_CAPTURE",
+      captureToken
+    });
+    captureToken = "";
+    if (finished?.error) throw new Error(finished.error);
+
+    const top = frames.find(frame => frame.frameId === 0) || frames[0] || {};
+    const sequence = Math.max(0, ...pageContractAllCaptures().map(capture => Number(capture.sequence) || 0)) + 1;
+    const capture = {
+      id: crypto.randomUUID(),
+      sequence,
+      label: requestedLabel,
+      suggestedLabel: pageContractSuggestedText || top.headings?.[0]?.text || top.title || "",
+      capturedAt: finished.finishedAt || new Date().toISOString(),
+      title: top.title || "",
+      url: begun.target?.url || top.url || { origin: "", path: "" },
+      viewport: top.viewport || { width: 0, height: 0 },
+      frameCoverage: begun.frameCoverage,
+      limits: begun.limits,
+      warnings: pageContractWarningList(begun, frames),
+      frames
+    };
+    capture.summary = ChromeAgentPageContractCore.captureSummary(capture);
+
+    try {
+      await pageContractStore.addCapture(pageContractSession.id, capture);
+      pageContractCaptures = await pageContractStore.listCaptures(pageContractSession.id);
+      pageContractSession = await pageContractStore.getOrCreateActiveSession();
+      pageContractUnpersistedCapture = null;
+    } catch (error) {
+      if (error.code !== "PAGE_CONTRACT_STORAGE_FAILED") throw error;
+      pageContractUnpersistedCapture = error.capture || capture;
+      setStatusLine(pageContractStatus, "Captured, but local persistence failed. Download the bundle now.", "danger");
+      renderPageContractSession();
+      return;
+    }
+
+    if (pageContractLabelInput) pageContractLabelInput.value = "";
+    setStatusLine(pageContractStatus, `Captured ${capture.label || capture.suggestedLabel || `state ${capture.sequence}`}.`, "success");
+    renderPageContractSession();
+  } catch (error) {
+    if (captureToken) {
+      await sendToBackground({ type: "CANCEL_PAGE_CONTRACT_CAPTURE", captureToken });
+    }
+    setStatusLine(pageContractStatus, `Capture failed: ${error.message}`, "danger");
+  } finally {
+    pageContractProgress.hidden = true;
+    setPageContractBusy(false);
+  }
+}
+
+async function removePageContractCapture(captureId) {
+  if (!captureId || pageContractBusy) return;
+  if (pageContractUnpersistedCapture?.id === captureId) {
+    pageContractUnpersistedCapture = null;
+  } else {
+    await pageContractStore.removeCapture(pageContractSession.id, captureId);
+    pageContractCaptures = await pageContractStore.listCaptures(pageContractSession.id);
+    pageContractSession = await pageContractStore.getOrCreateActiveSession();
+  }
+  setStatusLine(pageContractStatus, "Capture removed.");
+  renderPageContractSession();
+}
+
+async function clearPageContractSession() {
+  if (pageContractBusy || !pageContractAllCaptures().length) return;
+  if (!window.confirm("Clear all page-contract captures in this session?")) return;
+  setPageContractBusy(true);
+  try {
+    await pageContractStore.clearSession(pageContractSession.id);
+    pageContractCaptures = [];
+    pageContractUnpersistedCapture = null;
+    pageContractSession = await pageContractStore.getOrCreateActiveSession();
+    setStatusLine(pageContractStatus, "Page-contract session cleared.");
+    renderPageContractSession();
+  } catch (error) {
+    setStatusLine(pageContractStatus, `Could not clear session: ${error.message}`, "danger");
+  } finally {
+    setPageContractBusy(false);
+  }
+}
+
+async function downloadPageContractBundle() {
+  if (pageContractBusy || !pageContractAllCaptures().length) return;
+  setPageContractBusy(true);
+  setStatusLine(pageContractStatus, "Preparing page-contract bundle...");
+  try {
+    const persistedStore = pageContractStore;
+    const exportStore = pageContractUnpersistedCapture ? {
+      estimateCapacity: () => persistedStore.estimateCapacity(),
+      async iterateCaptures(sessionId, callback) {
+        await persistedStore.iterateCaptures(sessionId, callback);
+        await callback(pageContractUnpersistedCapture);
+      }
+    } : persistedStore;
+    const result = await ChromeAgentPageContractExport.exportSession({
+      store: exportStore,
+      session: {
+        ...pageContractSession,
+        approximateBytes: Number(pageContractSession.approximateBytes || 0) +
+          Number(pageContractUnpersistedCapture?.approximateBytes || 0)
+      },
+      suggestedName: `chrome-ai-agent-page-contracts-${new Date().toISOString().replace(/[:.]/g, "-")}.json`
+    });
+    setStatusLine(pageContractStatus, `Bundle saved using ${result.mode} export.`, "success");
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      setStatusLine(pageContractStatus, "Bundle save cancelled.");
+    } else {
+      setStatusLine(pageContractStatus, `Bundle export failed: ${error.message}`, "danger");
+    }
+  } finally {
+    setPageContractBusy(false);
+  }
+}
+
+async function initializePageContractCapture() {
+  if (!pageContractDisclosure || !globalThis.ChromeAgentPageContractStore) return;
+  try {
+    pageContractStore = await ChromeAgentPageContractStore.openStore();
+    pageContractSession = await pageContractStore.getOrCreateActiveSession();
+    pageContractCaptures = await pageContractStore.listCaptures(pageContractSession.id);
+    renderPageContractSession();
+  } catch (error) {
+    setStatusLine(pageContractStatus, `Page-contract storage unavailable: ${error.message}`, "danger");
+    if (pageContractCaptureBtn) pageContractCaptureBtn.disabled = true;
+  }
+}
+
 async function readCurrentPage() {
   const result = await sendToBackground({
     type: "GET_DEEP_PAGE_CONTEXT",
@@ -3479,6 +3766,34 @@ if (runBatchBtn) {
   });
 }
 
+pageContractDisclosure?.addEventListener("toggle", () => {
+  if (pageContractDisclosure.open) {
+    suggestPageContractLabel().catch(error => {
+      pageContractSuggestedLabel.textContent = `Label suggestion unavailable: ${error.message}`;
+    });
+  }
+});
+
+pageContractCaptureBtn?.addEventListener("click", () => {
+  captureCurrentPageContract();
+});
+
+pageContractDownloadBtn?.addEventListener("click", () => {
+  downloadPageContractBundle();
+});
+
+pageContractClearBtn?.addEventListener("click", () => {
+  clearPageContractSession();
+});
+
+pageContractList?.addEventListener("click", event => {
+  const button = event.target.closest("button[data-action='remove']");
+  if (!button) return;
+  removePageContractCapture(button.dataset.removeCaptureId).catch(error => {
+    setStatusLine(pageContractStatus, `Could not remove capture: ${error.message}`, "danger");
+  });
+});
+
 renderAttachments();
 renderCollectionRun();
 renderWorkflowRun();
@@ -3488,3 +3803,4 @@ loadPermissionOnboarding();
 updateComposerState();
 resizeTaskInput();
 loadSettings();
+initializePageContractCapture();

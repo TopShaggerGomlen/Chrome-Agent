@@ -1485,3 +1485,33 @@ h1 {
     width: 100%;
   }
 }
+
+.page-contract-list {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.page-contract-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid var(--border-color, #d8dde3);
+  border-radius: 8px;
+  background: var(--surface-color, #fff);
+}
+
+.page-contract-item-copy {
+  min-width: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+#pageContractProgress {
+  width: 100%;
+  margin-top: 10px;
+}

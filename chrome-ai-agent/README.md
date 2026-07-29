@@ -35,3 +35,14 @@ npm run test:e2e
 
 The end-to-end suite uses local deterministic fixtures and does not require
 provider credentials or live model calls.
+
+## Synthetic Page Contract Capture
+
+Open **Page Contract Capture** in the side panel, navigate an authorized
+synthetic/test record manually, optionally label the current state, and click
+**Capture Current State**. Repeat for each workflow state, review warnings, then
+use **Download Bundle** to save the ordered JSON session.
+
+Captures stay in extension-local IndexedDB and are never sent to the backend or
+model provider. Large bundles use Chrome's streaming file save; smaller bundles
+can use a normal JSON download. Do not use this feature with real patient data.

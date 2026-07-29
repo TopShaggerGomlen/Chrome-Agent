@@ -259,6 +259,41 @@
         </div>
       </details>
 
+      <details id="pageContractDisclosure" class="collection-card">
+        <summary class="collection-summary">
+          <span>Page Contract Capture</span>
+          <span class="toggle-switch" aria-hidden="true"></span>
+        </summary>
+
+        <div class="collection-panel">
+          <div class="section-heading">
+            <div>
+              <h2>Synthetic page contracts</h2>
+              <p>Manually capture value-free page structure into one local session.</p>
+            </div>
+          </div>
+
+          <label class="field" for="pageContractLabel">
+            <span>Optional state label</span>
+            <input id="pageContractLabel" type="text" maxlength="160" placeholder="patient-search">
+          </label>
+          <div id="pageContractSuggestedLabel" class="status-line">Open this section on a test page to suggest a label.</div>
+
+          <div class="button-row collection-actions">
+            <button id="pageContractCaptureBtn" class="primary-button" type="button">Capture Current State</button>
+            <button id="pageContractDownloadBtn" class="ghost-button" type="button" disabled>Download Bundle</button>
+            <button id="pageContractClearBtn" class="ghost-button" type="button" disabled>Clear Session</button>
+          </div>
+
+          <div id="pageContractStatus" class="status-line" role="status">No capture in progress.</div>
+          <progress id="pageContractProgress" max="1" value="0" hidden></progress>
+          <div id="pageContractSummary" class="collection-log">0 captures.</div>
+          <ol id="pageContractList" class="page-contract-list">
+            <li class="history-empty">No page states captured.</li>
+          </ol>
+        </div>
+      </details>
+
       <details id="workflowDisclosure" class="collection-card">
         <summary class="collection-summary">
           <span>Workflow Mode</span>
@@ -341,6 +376,9 @@
       </div>
     </div>
 
+    <script src="page-contract-core.js"></script>
+    <script src="page-contract-store.js"></script>
+    <script src="page-contract-export.js"></script>
     <script src="sidepanel.js"></script>
   </body>
 </html>

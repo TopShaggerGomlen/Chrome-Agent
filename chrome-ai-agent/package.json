@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "npm --prefix server test && npm run test:e2e",
-    "check": "npm --prefix server run check && node --check extension/background.js && node --check extension/content.js && node --check extension/sidepanel.js",
+    "test": "npm --prefix server test && npm run test:unit && npm run test:e2e",
+    "test:unit": "node --test tests/unit/*.test.mjs",
+    "check": "npm --prefix server run check && node --check extension/background.js && node --check extension/content.js && node --check extension/page-contract-core.js && node --check extension/page-contract-content.js && node --check extension/page-contract-store.js && node --check extension/page-contract-export.js && node --check extension/sidepanel.js",
     "test:e2e": "playwright test",
     "test:e2e:headed": "playwright test --headed"
   },
