@@ -8,8 +8,8 @@
   "mode": "read_only",
   "cloudPolicy": {
     "requiresSavedConsent": true,
-    "screenshotsAllowed": false,
-    "fullPageSnapshotsAllowed": false
+    "screenshotsAllowed": true,
+    "fullPageSnapshotsAllowed": true
   },
   "phases": [
     "patient_search",

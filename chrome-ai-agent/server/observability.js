@@ -14,7 +14,7 @@ const ALLOWED_EVENT_TYPES = new Set([
 const ALLOWED_RESULTS = new Set(["started", "succeeded", "failed", "blocked", "stopped", "cache_hit", "cache_miss"]);
 const ALLOWED_PHASES = new Set(["queued", "patient_search", "chartbook", "comorbidities", "laboratory", "radiology", "operations", "medications", "validation", "review", "complete"]);
 const ALLOWED_PROVIDERS = new Set(["openai_api_key", "claude_api_key", "openai_signin_codex", "deepseek_r1_ollama", "gpt_oss_20b_ollama"]);
-const ALLOWED_ACTION_TYPES = new Set(["", "scroll", "click", "type", "wait", "extract", "readFormValues", "dismissAlert", "navigateCurrentUrl"]);
+const ALLOWED_ACTION_TYPES = new Set(["", "scroll", "click", "visualClick", "type", "wait", "extract", "readFormValues", "dismissAlert", "navigateCurrentUrl"]);
 
 function finiteNumber(value, fallback = 0) {
   const number = Number(value);
@@ -72,7 +72,9 @@ export function sanitizeDiagnosticEvent(input = {}) {
     foundFieldCount: finiteNumber(input.foundFieldCount),
     unresolvedFieldCount: finiteNumber(input.unresolvedFieldCount),
     evidenceCoveragePercent: Math.min(100, finiteNumber(input.evidenceCoveragePercent)),
-    cacheHit: Boolean(input.cacheHit)
+    cacheHit: Boolean(input.cacheHit),
+    visualFallback: Boolean(input.visualFallback),
+    tileCount: Math.floor(finiteNumber(input.tileCount))
   };
 }
 

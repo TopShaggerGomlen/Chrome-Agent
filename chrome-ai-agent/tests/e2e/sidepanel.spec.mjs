@@ -7,6 +7,40 @@ import {
   test
 } from "./fixtures.mjs";
 
+test("OpenAI sign-in offers the supported GPT-5.6 model choices", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+
+  await panel.locator("#provider").selectOption("openai_signin_codex");
+
+  await expect(panel.locator("#modelField")).toBeHidden();
+  await expect(panel.locator("#codexModelField")).toBeVisible();
+  await expect(panel.locator("#codexModel")).toHaveValue("gpt-5.6-sol");
+  await expect(panel.locator("#codexModel option")).toHaveCount(3);
+  await expect(panel.locator("#codexModel option").allTextContents()).resolves.toEqual([
+    "GPT-5.6 Sol",
+    "GPT-5.6 Terra",
+    "GPT-5.6 Luna"
+  ]);
+
+  await panel.locator("#codexModel").selectOption("gpt-5.6-luna");
+  await expect(panel.locator("#codexModel")).toHaveValue("gpt-5.6-luna");
+
+  const workflowRequestPromise = panel.waitForRequest(request =>
+    request.method() === "POST" && new URL(request.url()).pathname === "/workflow-runs"
+  );
+  await panel.locator("#workflowDisclosure").evaluate(disclosure => {
+    disclosure.open = true;
+  });
+  await panel.locator("#workflowQueue").fill("12345,2026-01-10");
+  await panel.locator("#workflowStartBtn").click();
+  const workflowRequest = await workflowRequestPromise;
+
+  expect(workflowRequest.postDataJSON()).toMatchObject({
+    provider: "openai_signin_codex",
+    model: "gpt-5.6-luna"
+  });
+});
+
 test("an action returned by the mock provider waits for explicit batch approval", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "none" });
   const target = await extensionContext.newPage();
@@ -123,4 +157,24 @@ test("stopping while a plan is in flight prevents the late plan from reviving th
   expect(state.workflowPlanCompleted).toBe(0);
   await panel.reload();
   await expect(panel.locator("#workflowSummary")).toContainText("Status: stopped");
+});
+
+test("Workflow Mode automatically retries image-only navigation with full-page visual context", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "visual-fallback" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/visual-canvas`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "REC-001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await expect(target.locator("#visual-count")).toHaveText("1");
+  await expect.poll(async () => (await readTestBackendState()).workflowVisualPlanCount).toBe(1);
+  await expect.poll(async () => (await readTestBackendState()).workflowPlanStarted).toBeGreaterThanOrEqual(3);
+  const state = await readTestBackendState();
+  expect(state.workflowVisualPlanCount).toBe(1);
+  await expect(panel.locator("#workflowStatus")).toContainText("ready for review");
 });

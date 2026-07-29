@@ -60,6 +60,7 @@ export function publicWorkflowPolicy(profile) {
   return {
     adapterId: adapter.id,
     mode: profile.mode,
+    cloudPolicy: profile.cloudPolicy || null,
     externalViewer: profile.externalViewer || null
   };
 }

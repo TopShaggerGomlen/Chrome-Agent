@@ -1,4 +1,4 @@
-export function buildCodexExecArgs({ baseArgs = [], model, outputPath }) {
+export function buildCodexExecArgs({ baseArgs = [], model, outputPath, imagePaths = [] }) {
   return [
     ...baseArgs,
     "exec",
@@ -13,6 +13,7 @@ export function buildCodexExecArgs({ baseArgs = [], model, outputPath }) {
     "never",
     "--output-last-message",
     outputPath,
+    ...imagePaths.flatMap(imagePath => ["--image", imagePath]),
     "-"
   ];
 }

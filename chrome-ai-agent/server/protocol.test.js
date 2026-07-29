@@ -96,11 +96,15 @@ test("diagnostics keep only allowlisted non-PHI fields", () => {
     model: "model",
     phase: "radiology",
     inputTokens: 12,
+    visualFallback: true,
+    tileCount: 3,
     prompt: "MRN 123456",
     url: "https://hospital/patient/123456",
     selector: "#patient-123456"
   });
   assert.equal(sanitized.inputTokens, 12);
+  assert.equal(sanitized.visualFallback, true);
+  assert.equal(sanitized.tileCount, 3);
   assert.equal("prompt" in sanitized, false);
   assert.equal("url" in sanitized, false);
   assert.equal("selector" in sanitized, false);

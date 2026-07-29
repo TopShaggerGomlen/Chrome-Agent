@@ -93,8 +93,10 @@ Then use:
 ```env
 RUNTIME_PROVIDER=openai_signin_codex
 CODEX_CLI_COMMAND=codex
-CODEX_MODEL=gpt-5.5
+CODEX_MODEL=gpt-5.6-sol
 ```
+
+The side panel offers GPT-5.6 Sol, Terra, and Luna for this runtime.
 
 For DeepSeek-R1 through Ollama:
 
@@ -175,7 +177,7 @@ Fill the contact form with "Hello, I am interested in your service" and submit i
 
 You can also attach text-based files from the composer, such as `.txt`, `.md`, `.json`, `.csv`, source files, or logs. The MVP sends bounded text excerpts to the backend as extra context; binary files such as PDFs or images are not parsed.
 
-Enable **Screenshot** in the composer when you want the current visible tab image included as extra context. Screenshots are opt-in per request. OpenAI and Claude API-key modes can receive screenshot image input; OpenAI sign-in through Codex CLI and Ollama self-hosted modes omit screenshot image input and use the text/accessibility context instead.
+Enable **Screenshot** in the composer when you want the current visible tab image included as extra context. Screenshots are opt-in per request. OpenAI and Claude API-key modes and OpenAI sign-in through Codex CLI can receive screenshot image input. Ollama self-hosted modes omit screenshot image input and use the text/accessibility context instead.
 
 Use **Stop** to cancel an in-flight request, stop before the next action in a running batch, or request that Collection Mode or Workflow Mode stop after the current step.
 
@@ -201,7 +203,9 @@ Workflow Mode is the resumable, evidence-backed path for structured records. Its
 
 Workflow runs persist locally under `server/.workflow-runs/` until deleted from the side panel. CSV and Markdown exports include typed values and evidence audit. Direct Excel reading/writing and workbook sync are intentionally deferred.
 
-Sensitive workflow profiles minimize cloud context: screenshots are disabled, identifiers are redacted from planner prompts, and a saved approval is required for each workflow/profile/provider/model combination. Local run files are not encrypted in this version; use a device and account appropriate for the records you handle.
+Sensitive workflow profiles minimize cloud context and require saved approval for each workflow/profile/provider/model combination. Workflow Mode starts with redacted DOM context. When using the OpenAI sign-in Codex runtime, if that context cannot identify a safe navigation target, the selected GPT-5.6 model can automatically receive an ordered, full-page screenshot capture. The image is navigation-only: it cannot supply clinical field evidence, typing, submission, or write actions. Local run files are not encrypted in this version; use a device and account appropriate for the records you handle.
+
+The visual fallback uses document CSS coordinates, previews the target, recaptures the page, and verifies the document, layout, and target region before clicking. It blocks sensitive, write-like, destructive, disabled, and iframe targets. Captures are bounded to 32 tiles and 64 MiB of decoded image data and expire from extension memory after 10 minutes.
 
 ## Action behavior
 
@@ -257,7 +261,7 @@ Uses the local Codex CLI. The backend includes the npm `@openai/codex` CLI depen
 
 The side panel also includes **Open OpenAI Sign-In** when this provider is selected. That button asks the backend to start `codex login --device-auth`, opens a sign-in helper tab, and shows a confirmation message after the Codex CLI login is complete. Use **Check Sign-In** if you finished the browser flow and want to verify the CLI can run.
 
-Codex CLI mode emits progress/status events and then a final response. It does not stream model tokens through the side panel, and screenshot image input is omitted.
+Codex CLI mode emits progress/status events and then a final response. It does not stream model tokens through the side panel. Screenshot images are written to a private temporary directory, passed with Codex's `--image` option, and removed after the invocation.
 
 ### DeepSeek-R1 through Ollama
 

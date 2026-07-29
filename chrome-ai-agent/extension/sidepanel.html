@@ -57,9 +57,17 @@
               </select>
             </label>
 
-            <label class="field" for="model">
+            <label id="modelField" class="field" for="model">
               <span>Model</span>
               <input id="model" list="modelExamples" placeholder="gpt-5.5" />
+            </label>
+            <label id="codexModelField" class="field" for="codexModel" style="display:none;">
+              <span>Model</span>
+              <select id="codexModel">
+                <option value="gpt-5.6-sol">GPT-5.6 Sol</option>
+                <option value="gpt-5.6-terra">GPT-5.6 Terra</option>
+                <option value="gpt-5.6-luna">GPT-5.6 Luna</option>
+              </select>
             </label>
             <datalist id="modelExamples">
               <option value="gpt-5.5"></option>
@@ -298,7 +306,7 @@
 
             <label class="checkbox-line" for="workflowCloudConsent">
               <input id="workflowCloudConsent" type="checkbox" />
-              <span>Save approval for this workflow/provider to send minimized, de-identified evidence to the selected cloud provider.</span>
+              <span>Save approval for this workflow/provider to send minimized DOM evidence and, in OpenAI sign-in mode when DOM navigation is insufficient, a full-page screenshot that may show sensitive page content.</span>
             </label>
 
             <div class="button-row collection-actions">
@@ -327,7 +335,7 @@
           <p>Chrome AI Agent reads the active page so it can summarize, extract, and run requested non-sensitive browser actions.</p>
           <p><strong>All URLs</strong> lets the side panel work on normal websites. <strong>Debugger</strong> is used briefly to read a bounded accessibility tree, then detached. <strong>Storage</strong> keeps local settings, task drafts, and action history.</p>
           <p>Page context is sent to the local backend and selected provider for your request. API keys, backend pairing tokens, and saved history stay local to this browser/backend setup.</p>
-          <p>The agent blocks password, OTP, card, payment, transfer, crypto, account deletion, and destructive actions. Normal action batches require one explicit approval; sensitive workflows minimize cloud context and require saved provider consent.</p>
+          <p>The agent blocks password, OTP, card, payment, transfer, crypto, account deletion, and destructive actions. Normal action batches require one explicit approval; sensitive workflows require saved provider consent, including for an automatic full-page visual navigation fallback when enabled.</p>
         </div>
         <button id="permissionOnboardingAckBtn" class="primary-button" type="button">Got It</button>
       </div>

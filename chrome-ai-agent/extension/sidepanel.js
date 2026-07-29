@@ -1,5 +1,8 @@
 const providerSelect = document.getElementById("provider");
 const modelInput = document.getElementById("model");
+const modelField = document.getElementById("modelField");
+const codexModelField = document.getElementById("codexModelField");
+const codexModelSelect = document.getElementById("codexModel");
 const baseUrlField = document.getElementById("baseUrlField");
 const baseUrlInput = document.getElementById("baseUrl");
 const apiKeyInput = document.getElementById("apiKey");
@@ -128,6 +131,7 @@ let workbookStateData = null;
 let workbookPatients = [];
 let workbookPreviewData = null;
 const workflowContextStates = new Map();
+const workflowVisualFallbackStates = new Set();
 
 function setBusy(isBusy) {
   document.body.classList.toggle("is-busy", isBusy);
@@ -1323,6 +1327,7 @@ async function runCollectionLoop() {
         runState: collectionRunState(),
         page: snapshot,
         provider: providerSelect.value,
+        model: selectedModelForProvider(providerSelect.value),
         files: agentAttachments()
       });
     } catch (error) {
@@ -1617,7 +1622,8 @@ function renderWorkflowRun() {
   } else {
     const active = workflowCurrentRecord();
     const complete = workflowRun.records.filter(record => record.phase === "review" || record.phase === "complete").length;
-    workflowSummary.textContent = `Run ${workflowRun.id}\nStatus: ${workflowRun.status}\nRecords: ${workflowRun.records.length}; completed/reviewed: ${complete}\nCurrent: ${active ? `${active.id} (${active.phase})` : "none"}`;
+    const workflowModel = workflowRun.metadata?.model || "provider default";
+    workflowSummary.textContent = `Run ${workflowRun.id}\nStatus: ${workflowRun.status}\nModel: ${workflowModel}\nRecords: ${workflowRun.records.length}; completed/reviewed: ${complete}\nCurrent: ${active ? `${active.id} (${active.phase})` : "none"}`;
   }
   renderWorkflowPreview();
 }
@@ -1737,6 +1743,150 @@ async function readWorkflowSnapshot() {
 function workflowActionWithVariables(action, record, snapshot) {
   const text = ["{{URN}}", "{{MRN}}"].includes(action?.text) ? record.mrn : action?.text;
   return bindActionToSnapshot({ ...action, text }, snapshot);
+}
+
+function workflowVisualFallbackAllowed() {
+  const policy = workflowRun?.workflowPolicy?.cloudPolicy;
+  return workflowRun?.metadata?.provider === "openai_signin_codex" &&
+    Boolean(policy?.screenshotsAllowed && policy?.fullPageSnapshotsAllowed);
+}
+
+function workflowVisualFallbackStateKey(record, snapshot) {
+  const documentId = snapshot?.context?.documentId || snapshot?.target?.documentId || "";
+  const regions = {
+    chunks: (snapshot?.chunks || []).map(chunk => [chunk.chunkId, chunk.text]),
+    elements: (snapshot?.elements || []).map(element => [
+      element.selector,
+      element.frameId,
+      element.text,
+      element.label,
+      element.ariaLabel
+    ])
+  };
+  return [
+    workflowRun?.id || "",
+    record?.id || "",
+    snapshot?.url || "",
+    documentId,
+    workflowRegionHash(regions)
+  ].join("::");
+}
+
+function workflowStepNeedsVisualFallback(step, record, snapshot) {
+  if (step?.done || step?.action || (step?.fieldsUpdated || []).length) return false;
+  if (workflowVisualFallbackStates.has(workflowVisualFallbackStateKey(record, snapshot))) return false;
+  const blockedActions = step?.blockedActions || [];
+  const selectorBlocked = blockedActions.some(item =>
+    /selector was not present|missing or too-long selector/i.test(String(item?.reason || "")));
+  return blockedActions.length ? selectorBlocked : true;
+}
+
+function workflowActionErrorNeedsVisualFallback(error, action) {
+  if (action?.type === "visualClick") return false;
+  return /selector (?:was not found|changed)|no confident rematch|could not confidently rematch|target is no longer available/i
+    .test(String(error?.message || error || ""));
+}
+
+async function captureWorkflowVisualContext() {
+  if (!workflowVisualFallbackAllowed()) {
+    throw new Error("This workflow profile does not allow full-page visual fallback.");
+  }
+  setWorkflowStatus("DOM navigation was insufficient. Capturing the full page for visual navigation...");
+  const result = await sendToBackground({
+    type: "GET_WORKFLOW_VISUAL_CONTEXT",
+    taskId: `workflow-${workflowRun.id}`,
+    target: workflowActiveTarget || undefined
+  });
+  if (result.error) throw new Error(result.error);
+  workflowActiveTarget = result.target || workflowActiveTarget;
+  addCollectionLog(`Workflow: visual fallback captured ${result.visualContext?.tiles?.length || 0} ordered full-page tile(s).`);
+  return result.visualContext;
+}
+
+async function requestWorkflowStep(record, snapshot, visualContext = null) {
+  workflowAbortController = new AbortController();
+  let contextRequest = buildWorkflowContextRequest(record, snapshot, Boolean(visualContext));
+  let step;
+  try {
+    step = await postJson(
+      `${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/records/${encodeURIComponent(record.id)}/plan`,
+      { context: contextRequest.context, ...(visualContext ? { visualContext } : {}) },
+      { signal: workflowAbortController.signal }
+    );
+  } catch (error) {
+    if (!["CONTEXT_REFRESH_REQUIRED", "CONTEXT_BUDGET_EXCEEDED"].includes(error.code)) throw error;
+    const retrySnapshot = error.code === "CONTEXT_BUDGET_EXCEEDED"
+      ? shrinkWorkflowSnapshot(snapshot)
+      : snapshot;
+    contextRequest = buildWorkflowContextRequest(record, retrySnapshot, true);
+    step = await postJson(
+      `${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/records/${encodeURIComponent(record.id)}/plan`,
+      { context: contextRequest.context, ...(visualContext ? { visualContext } : {}) },
+      { signal: workflowAbortController.signal }
+    );
+  } finally {
+    workflowAbortController = null;
+  }
+  acceptWorkflowContext(contextRequest, step);
+  return step;
+}
+
+async function workflowVisualReference(action, visualContext) {
+  const tile = (visualContext?.tiles || []).find(candidate =>
+    action.x >= candidate.x && action.x < candidate.x + candidate.width &&
+    action.y >= candidate.y && action.y < candidate.y + candidate.height
+  );
+  if (!tile?.dataUrl) throw new Error("The visual target is outside the captured tiles.");
+  const bitmap = await createImageBitmap(await (await fetch(tile.dataUrl)).blob());
+  try {
+    const sampleSize = 96;
+    const relativeX = (action.x - tile.x) * (bitmap.width / tile.width);
+    const relativeY = (action.y - tile.y) * (bitmap.height / tile.height);
+    const sourceX = Math.max(0, Math.min(bitmap.width - sampleSize, relativeX - sampleSize / 2));
+    const sourceY = Math.max(0, Math.min(bitmap.height - sampleSize, relativeY - sampleSize / 2));
+    const sourceWidth = Math.min(sampleSize, bitmap.width - sourceX);
+    const sourceHeight = Math.min(sampleSize, bitmap.height - sourceY);
+    const canvas = document.createElement("canvas");
+    canvas.width = 16;
+    canvas.height = 16;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(bitmap, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, 16, 16);
+    const pixels = context.getImageData(0, 0, 16, 16).data;
+    const patchVector = [];
+    for (let index = 0; index < pixels.length; index += 4) {
+      patchVector.push(Math.round((pixels[index] * 0.299) + (pixels[index + 1] * 0.587) + (pixels[index + 2] * 0.114)));
+    }
+    return {
+      captureId: visualContext.captureId,
+      url: visualContext.url,
+      documentId: visualContext.documentId,
+      capturedAt: visualContext.capturedAt,
+      contentWidth: visualContext.contentWidth,
+      contentHeight: visualContext.contentHeight,
+      deviceScaleFactor: visualContext.deviceScaleFactor,
+      patchVector
+    };
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+async function requestVisualWorkflowStep(record, snapshot) {
+  const visualContext = await captureWorkflowVisualContext();
+  const step = await requestWorkflowStep(record, snapshot, visualContext);
+  workflowVisualFallbackStates.add(workflowVisualFallbackStateKey(record, snapshot));
+  if (step.action?.type === "visualClick") {
+    step.action = {
+      ...step.action,
+      visualReference: await workflowVisualReference(step.action, visualContext)
+    };
+  }
+  if (step.visualFallbackUsed) {
+    setWorkflowStatus(step.action
+      ? "Visual fallback found a guarded navigation step. Previewing it before execution..."
+      : "Visual fallback found no safe navigation target. Continuing with DOM observations.");
+  }
+  return step;
 }
 
 function workflowActionOpensViewer(action, record) {
@@ -1911,29 +2061,7 @@ async function runWorkflowLoop() {
 
       const observed = await readWorkflowSnapshot();
       if (observed.error) throw new Error(observed.error);
-      workflowAbortController = new AbortController();
-      let contextRequest = buildWorkflowContextRequest(record, observed.snapshot);
-      let step;
-      try {
-        step = await postJson(
-          `${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/records/${encodeURIComponent(record.id)}/plan`,
-          { provider: providerSelect.value, context: contextRequest.context },
-          { signal: workflowAbortController.signal }
-        );
-      } catch (error) {
-        if (!["CONTEXT_REFRESH_REQUIRED", "CONTEXT_BUDGET_EXCEEDED"].includes(error.code)) throw error;
-        const retrySnapshot = error.code === "CONTEXT_BUDGET_EXCEEDED"
-          ? shrinkWorkflowSnapshot(observed.snapshot)
-          : observed.snapshot;
-        contextRequest = buildWorkflowContextRequest(record, retrySnapshot, true);
-        step = await postJson(
-          `${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/records/${encodeURIComponent(record.id)}/plan`,
-          { provider: providerSelect.value, context: contextRequest.context },
-          { signal: workflowAbortController.signal }
-        );
-      }
-      workflowAbortController = null;
-      acceptWorkflowContext(contextRequest, step);
+      let step = await requestWorkflowStep(record, observed.snapshot);
       workflowRun = step.run;
       for (const warning of step.warnings || []) addCollectionLog(`Workflow: ${warning}`);
       renderWorkflowRun();
@@ -1951,9 +2079,29 @@ async function runWorkflowLoop() {
       }
       if (workflowStopRequested) break;
 
-      const stepAction = step.action || null;
+      if (workflowVisualFallbackAllowed() && workflowStepNeedsVisualFallback(step, record, observed.snapshot)) {
+        step = await requestVisualWorkflowStep(record, observed.snapshot);
+        workflowRun = step.run;
+        for (const warning of step.warnings || []) addCollectionLog(`Workflow visual fallback: ${warning}`);
+        renderWorkflowRun();
+      }
+
+      let stepAction = step.action || null;
       if (stepAction) {
-        const actionOk = await executeWorkflowAction(stepAction, record, observed.snapshot);
+        let actionOk;
+        try {
+          actionOk = await executeWorkflowAction(stepAction, record, observed.snapshot);
+        } catch (error) {
+          if (!workflowVisualFallbackAllowed() || step.visualFallbackUsed ||
+              workflowVisualFallbackStates.has(workflowVisualFallbackStateKey(record, observed.snapshot)) ||
+              !workflowActionErrorNeedsVisualFallback(error, stepAction)) throw error;
+          addCollectionLog(`Workflow: selector navigation failed; retrying once with full-page visual context.`);
+          step = await requestVisualWorkflowStep(record, observed.snapshot);
+          workflowRun = step.run;
+          stepAction = step.action || null;
+          if (!stepAction) throw new Error(`Selector navigation failed and visual fallback found no safe action: ${error.message}`);
+          actionOk = await executeWorkflowAction(stepAction, record, observed.snapshot);
+        }
         if (!actionOk) break;
         noProgress = 0;
         continue;
@@ -2130,7 +2278,7 @@ async function readCurrentPage() {
 }
 
 function actionNeedsPreview(action) {
-  return ["click", "type", "submit"].includes(String(action?.type || ""));
+  return ["click", "type", "submit", "visualClick"].includes(String(action?.type || ""));
 }
 
 async function previewPageAction(action) {
@@ -2322,6 +2470,9 @@ async function executeActionWithPreviewAndRetry(action, options = {}) {
   const previewError = resultError(preview);
 
   if (previewError) {
+    if (action?.type === "visualClick") {
+      return { action, result: { error: previewError }, attempts: 1, retried: false };
+    }
     return retryActionAfterRefresh(action, historyId, previewError, originalPageData, options);
   }
 
@@ -2339,6 +2490,9 @@ async function executeActionWithPreviewAndRetry(action, options = {}) {
   const actionError = resultError(result);
 
   if (actionError) {
+    if (action?.type === "visualClick") {
+      return { action, result, attempts: 1, retried: false };
+    }
     return retryActionAfterRefresh(action, historyId, actionError, originalPageData, options);
   }
 
@@ -2581,15 +2735,36 @@ function defaultBaseUrlForProvider(provider) {
 
 function defaultModelForProvider(provider) {
   if (provider === "claude_api_key") return "claude-sonnet-4-5";
+  if (provider === "openai_signin_codex") return "gpt-5.6-sol";
   if (provider === "deepseek_r1_ollama") return "deepseek-r1";
   if (provider === "gpt_oss_20b_ollama") return "gpt-oss:20b";
   return "gpt-5.5";
+}
+
+function selectedModelForProvider(provider = providerSelect.value) {
+  return provider === "openai_signin_codex"
+    ? codexModelSelect.value
+    : modelInput.value.trim();
+}
+
+function setSelectedModelForProvider(provider, model) {
+  const fallback = defaultModelForProvider(provider);
+
+  if (provider === "openai_signin_codex") {
+    const available = [...codexModelSelect.options].some(option => option.value === model);
+    codexModelSelect.value = available ? model : fallback;
+    return;
+  }
+
+  modelInput.value = model || fallback;
 }
 
 function updateProviderTools() {
   const isCodexSignin = providerSelect.value === "openai_signin_codex";
   const isOllama = isOllamaProvider(providerSelect.value);
   codexSigninPanel.style.display = isCodexSignin ? "block" : "none";
+  if (modelField) modelField.style.display = isCodexSignin ? "none" : "grid";
+  if (codexModelField) codexModelField.style.display = isCodexSignin ? "grid" : "none";
   if (baseUrlField) baseUrlField.style.display = isOllama ? "grid" : "none";
   if (isOllama && baseUrlInput && !baseUrlInput.value.trim()) {
     baseUrlInput.value = defaultBaseUrlForProvider(providerSelect.value);
@@ -2667,7 +2842,10 @@ async function loadSettings() {
     await loadBackendToken();
     const data = await getJson(`${API_BASE}/settings`);
     providerSelect.value = data.provider || "openai_api_key";
-    modelInput.value = data.model || data.openaiModel || defaultModelForProvider(providerSelect.value);
+    setSelectedModelForProvider(
+      providerSelect.value,
+      data.model || data.openaiModel || defaultModelForProvider(providerSelect.value)
+    );
     if (baseUrlInput) {
       baseUrlInput.value = data.baseUrl || data.ollamaBaseUrl || defaultBaseUrlForProvider(providerSelect.value);
     }
@@ -2677,7 +2855,7 @@ async function loadSettings() {
     await loadWorkflowProfiles();
     await loadResumableWorkflowRun();
   } catch (error) {
-    modelInput.value = defaultModelForProvider(providerSelect.value);
+    setSelectedModelForProvider(providerSelect.value, defaultModelForProvider(providerSelect.value));
     if (baseUrlInput) {
       baseUrlInput.value = defaultBaseUrlForProvider(providerSelect.value);
     }
@@ -2698,7 +2876,8 @@ document.querySelectorAll("[data-no-summary-toggle] button").forEach(button => {
 if (settingsToggleBtn) {
   settingsToggleBtn.addEventListener("click", () => {
     providerDisclosure.open = true;
-    modelInput.focus({ preventScroll: true });
+    const activeModelField = providerSelect.value === "openai_signin_codex" ? codexModelSelect : modelInput;
+    activeModelField.focus({ preventScroll: true });
     recordActivity("Opened provider settings");
   });
 }
@@ -2716,8 +2895,10 @@ providerSelect.addEventListener("change", () => {
   const currentModel = modelInput.value.trim();
   const knownDefaults = ["gpt-5.5", "claude-sonnet-4-5", "deepseek-r1", "gpt-oss:20b"];
 
-  if (!currentModel || knownDefaults.includes(currentModel)) {
-    modelInput.value = defaultModelForProvider(providerSelect.value);
+  if (providerSelect.value === "openai_signin_codex") {
+    setSelectedModelForProvider(providerSelect.value, codexModelSelect.value);
+  } else if (!currentModel || knownDefaults.includes(currentModel)) {
+    setSelectedModelForProvider(providerSelect.value, defaultModelForProvider(providerSelect.value));
   }
 
   if (baseUrlInput && isOllamaProvider(providerSelect.value) && !baseUrlInput.value.trim()) {
@@ -2733,7 +2914,7 @@ saveSettingsBtn.addEventListener("click", async () => {
 
   try {
     const provider = providerSelect.value;
-    const model = modelInput.value.trim();
+    const model = selectedModelForProvider(provider);
     const apiKey = apiKeyInput.value.trim();
     const baseUrl = baseUrlInput ? baseUrlInput.value.trim() : "";
 
@@ -2765,7 +2946,7 @@ codexLoginBtn.addEventListener("click", async () => {
   setStatusLine(codexSigninStatus, "Starting OpenAI sign-in...");
 
   try {
-    const model = modelInput.value.trim();
+    const model = selectedModelForProvider("openai_signin_codex");
 
     if (model) {
       await postJson(`${API_BASE}/settings`, {
@@ -2987,6 +3168,7 @@ workflowStartBtn.addEventListener("click", async () => {
     workflowRun = await postJson(`${API_BASE}/workflow-runs`, {
       profileId: workflowProfileInput.value,
       provider: providerSelect.value,
+      model: selectedModelForProvider(providerSelect.value),
       queue: workbookStateData?.workbookId ? undefined : queue,
       workbookId: workbookStateData?.workbookId,
       patientNumber: workbookStateData?.workbookId ? Number(workbookPatientSelect.value || 1) : undefined,
@@ -2996,6 +3178,7 @@ workflowStartBtn.addEventListener("click", async () => {
     workflowActiveTarget = null;
     workflowViewerLease = null;
     workflowContextStates.clear();
+    workflowVisualFallbackStates.clear();
     workflowDisclosure.open = true;
     renderWorkflowRun();
     if (workflowRun.status === "awaiting_first_review" && workbookStateData?.workbookId) {
@@ -3046,6 +3229,7 @@ workflowDeleteBtn.addEventListener("click", async () => {
     workflowActiveTarget = null;
     workflowViewerLease = null;
     workflowContextStates.clear();
+    workflowVisualFallbackStates.clear();
     setWorkflowStatus("Local workflow run deleted.");
   } catch (error) {
     setWorkflowStatus(error.message, "danger");
@@ -3157,6 +3341,7 @@ askBtn.addEventListener("click", async () => {
     await streamAgentRequest({
       task,
       provider: providerSelect.value,
+      model: selectedModelForProvider(providerSelect.value),
       url: tab?.url || pageData.url,
       title: tab?.title || pageData.title,
       page: pageData,

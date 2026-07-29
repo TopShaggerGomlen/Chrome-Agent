@@ -32,6 +32,11 @@ import { buildCodexExecArgs } from "./codex-cli.js";
 import { WorkbookService } from "./workbooks/service.js";
 import { createWorkbookRouter } from "./routes/workbook.js";
 import { AuditStore } from "./workbooks/audit-store.js";
+import {
+  materializeProviderImages,
+  validateProviderImages,
+  validateVisualContext
+} from "./visual-images.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -75,6 +80,7 @@ const PORT = Number(process.env.PORT || 3000);
 const OLLAMA_PROVIDERS = new Set(["deepseek_r1_ollama", "gpt_oss_20b_ollama"]);
 const PROVIDER_ALIASES = new Map([["local_model", "deepseek_r1_ollama"]]);
 const PROVIDERS = new Set(["openai_api_key", "claude_api_key", "openai_signin_codex", ...OLLAMA_PROVIDERS]);
+const CODEX_SIGNIN_MODELS = new Set(["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]);
 const ACTION_TYPES = new Set(["click", "type", "submit", "extract"]);
 const COLLECTION_ACTION_TYPES = new Set([
   "scroll",
@@ -190,6 +196,44 @@ const COLLECTION_ACTION_SCHEMA = {
     shadowPath: JSON_STRING_ARRAY
   }
 };
+const VISUAL_CLICK_ACTION_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "type",
+    "selector",
+    "text",
+    "direction",
+    "pixels",
+    "ms",
+    "name",
+    "url",
+    "description",
+    "frameId",
+    "shadowPath",
+    "x",
+    "y",
+    "coordinateSpace",
+    "captureId"
+  ],
+  properties: {
+    type: { type: "string", enum: ["visualClick"] },
+    selector: JSON_STRING,
+    text: JSON_STRING,
+    direction: { type: "string", enum: [""] },
+    pixels: JSON_NUMBER,
+    ms: JSON_NUMBER,
+    name: JSON_STRING,
+    url: JSON_STRING,
+    description: JSON_STRING,
+    frameId: { type: "number", enum: [0] },
+    shadowPath: JSON_STRING_ARRAY,
+    x: JSON_NUMBER,
+    y: JSON_NUMBER,
+    coordinateSpace: { type: "string", enum: ["document-css-px"] },
+    captureId: JSON_STRING
+  }
+};
 const AGENT_RESPONSE_FORMAT = {
   type: "json_schema",
   name: "agent_action_plan",
@@ -278,7 +322,7 @@ const WORKFLOW_RESPONSE_FORMAT = {
       reply: JSON_STRING,
       done: { type: "boolean" },
       phase: JSON_STRING,
-      action: { anyOf: [COLLECTION_ACTION_SCHEMA, { type: "null" }] },
+      action: { anyOf: [COLLECTION_ACTION_SCHEMA, VISUAL_CLICK_ACTION_SCHEMA, { type: "null" }] },
       fields: { type: "array", items: WORKFLOW_FIELD_SCHEMA },
       warnings: JSON_STRING_ARRAY
     }
@@ -297,7 +341,7 @@ let codexLoginState = {
   updatedAt: ""
 };
 
-app.use(express.json({ limit: "12mb" }));
+app.use(express.json({ limit: "90mb" }));
 
 function safeText(value, max = 4000) {
   return String(value || "")
@@ -569,11 +613,11 @@ function providerSupportsScreenshot(provider) {
   return Boolean(runtimeProviderMetadata(provider).capabilities.images);
 }
 
-function screenshotOmittedWarning(provider) {
-  if (provider === "openai_signin_codex") {
-    return "Screenshot context is omitted for OpenAI sign-in through Codex CLI mode.";
-  }
+function providerSupportsFullPageVisualFallback(provider) {
+  return provider === "openai_signin_codex";
+}
 
+function screenshotOmittedWarning(provider) {
   if (isOllamaProvider(provider)) {
     return "Screenshot context is omitted for Ollama self-hosted model modes.";
   }
@@ -604,7 +648,14 @@ function resolveCodexInvocation(commandOverride) {
   };
 }
 
-function getEffectiveSettings(requestedProvider) {
+function assertSupportedCodexSigninModel(model) {
+  if (!model || CODEX_SIGNIN_MODELS.has(model)) return;
+  const error = new Error(`Invalid OpenAI sign-in model. Choose one of: ${[...CODEX_SIGNIN_MODELS].join(", ")}.`);
+  error.statusCode = 400;
+  throw error;
+}
+
+function getEffectiveSettings(requestedProvider, requestedModel) {
   const localSecrets = readRuntimeSecrets();
   const requested = requestedProvider ||
     localSecrets.provider ||
@@ -612,6 +663,7 @@ function getEffectiveSettings(requestedProvider) {
   const provider = normalizeProvider(
     requested
   );
+  if (provider === "openai_signin_codex") assertSupportedCodexSigninModel(requestedModel);
   const codexInvocation = resolveCodexInvocation(localSecrets.codexCommand || process.env.CODEX_CLI_COMMAND);
   const legacyLocalModel = normalizeProvider(localSecrets.provider || process.env.RUNTIME_PROVIDER) === provider
     ? localSecrets.localModel || process.env.LOCAL_MODEL || ""
@@ -639,7 +691,9 @@ function getEffectiveSettings(requestedProvider) {
     codexCommand: codexInvocation.command,
     codexBaseArgs: codexInvocation.baseArgs,
     codexCommandLabel: codexInvocation.label,
-    codexModel: localSecrets.codexModel || process.env.CODEX_MODEL || "gpt-5.5"
+    codexModel: provider === "openai_signin_codex" && requestedModel
+      ? requestedModel
+      : localSecrets.codexModel || process.env.CODEX_MODEL || "gpt-5.6-sol"
   };
 }
 
@@ -1217,6 +1271,71 @@ function validateCollectionActions(actions, page) {
   return { validActions, blockedActions };
 }
 
+function validateWorkflowAction(action, page, visualContext) {
+  if (!action) return { validActions: [], blockedActions: [] };
+  if (action.type !== "visualClick") return validateCollectionActions([action], page);
+
+  const normalized = {
+    type: "visualClick",
+    selector: "",
+    text: "",
+    direction: "",
+    pixels: 0,
+    ms: 0,
+    name: "",
+    url: "",
+    description: safeText(action.description, 500),
+    frameId: 0,
+    shadowPath: [],
+    x: Number(action.x),
+    y: Number(action.y),
+    coordinateSpace: String(action.coordinateSpace || ""),
+    captureId: String(action.captureId || "")
+  };
+  const reasons = [];
+  if (!visualContext) reasons.push("Visual clicks require a validated full-page capture.");
+  if (!normalized.description) reasons.push("Visual clicks require a target description.");
+  if (action.selector || action.text || action.frameId || (action.shadowPath || []).length) {
+    reasons.push("Visual clicks cannot include selector, text, frame, or shadow targets.");
+  }
+  if (
+    normalized.coordinateSpace !== "document-css-px" ||
+    !Number.isFinite(normalized.x) ||
+    !Number.isFinite(normalized.y)
+  ) {
+    reasons.push("Visual clicks require finite document CSS coordinates.");
+  }
+  if (visualContext && normalized.captureId !== visualContext.captureId) {
+    reasons.push("Visual click capture ID does not match the supplied visual context.");
+  }
+  if (
+    visualContext &&
+    (normalized.x < 0 || normalized.y < 0 ||
+      normalized.x >= visualContext.contentWidth || normalized.y >= visualContext.contentHeight)
+  ) {
+    reasons.push("Visual click coordinates are outside the captured page.");
+  }
+  const riskText = [normalized.type, normalized.description].join(" ").toLowerCase();
+  if (
+    containsAnyWord(riskText, SENSITIVE_WORDS) ||
+    containsAnyWord(riskText, HIGH_RISK_WORDS) ||
+    containsAnyWord(riskText, WRITE_ACTION_WORDS)
+  ) {
+    reasons.push("Visual target description is sensitive, high-risk, destructive, or write-like.");
+  }
+  if (reasons.length) {
+    const blocked = attachRisk(normalized, { riskLabel: "blocked", riskReasons: reasons });
+    return { validActions: [], blockedActions: [{ action: blocked, reason: reasons.join(" ") }] };
+  }
+  return {
+    validActions: [attachRisk(normalized, {
+      riskLabel: "caution",
+      riskReasons: ["Visual coordinate target requires a fresh full-page verification and preview before clicking."]
+    })],
+    blockedActions: []
+  };
+}
+
 function buildCollectionPrompt({ task, fields, playbook, limits, runState, page, attachedFiles }) {
   const instructions = [
     "You are the planning engine for a local Chrome browser collection agent.",
@@ -1296,14 +1415,19 @@ function cloudSafeWorkflowPage(page, record, redactIdentifiers) {
   };
 }
 
-function buildWorkflowPrompt({ profile, record, page, redactIdentifiers = false }) {
+function buildWorkflowPrompt({ profile, record, page, redactIdentifiers = false, visualContext = null }) {
   const adapter = workflowAdapterFor(profile);
   const phaseFieldIds = adapter.phaseFieldIds(profile, record.phase, Object.keys(UROLITHIASIS_FIELD_SCHEMA));
   const instructions = [
     "You are the planning and evidence-extraction engine for a read-only browser workflow.",
     "Return only the required JSON object.",
-    "Use only selectors, frame IDs, and shadow paths from the supplied page controls.",
-    "The current workflow is sensitive: do not request screenshots, passwords, secrets, write controls, Save, Update, Submit, or destructive actions.",
+    visualContext
+      ? "A full-page visual fallback is attached. Use it only to locate a navigation target; do not use pixels as clinical field evidence."
+      : "Use only selectors, frame IDs, and shadow paths from the supplied page controls.",
+    visualContext
+      ? "For an image-only navigation target, return visualClick with document CSS coordinates, the supplied captureId, and a precise read-only description. Never use visual coordinates for typing, submitting, extracting, saving, updating, or destructive actions."
+      : "Do not request screenshots. Use selector-based navigation from the supplied controls.",
+    "The current workflow is sensitive: do not request passwords, secrets, write controls, Save, Update, Submit, or destructive actions.",
     "Only emit a field when direct visible evidence supports it. Include a concise evidence snippet and source name for every found field.",
     "Use ISO dates (YYYY-MM-DD), booleans as 0 or 1, and N/A only when the workflow rule explicitly permits it.",
     "When searching for the patient, use the literal text {{URN}} rather than requesting or reproducing the patient identifier.",
@@ -1331,7 +1455,22 @@ function buildWorkflowPrompt({ profile, record, page, redactIdentifiers = false 
       elements: (safePage.elements || []).slice(0, 80),
       formValues: (safePage.formValues || []).slice(0, 24),
       warnings: safePage.warnings || []
-    }
+    },
+    ...(visualContext ? {
+      visualContext: {
+        captureId: visualContext.captureId,
+        coordinateSpace: visualContext.coordinateSpace,
+        contentWidth: visualContext.contentWidth,
+        contentHeight: visualContext.contentHeight,
+        tiles: visualContext.tiles.map(tile => ({
+          index: tile.index,
+          x: tile.x,
+          y: tile.y,
+          width: tile.width,
+          height: tile.height
+        }))
+      }
+    } : {})
   }, null, 2);
 
   assertPromptByteBudget(input);
@@ -1503,12 +1642,22 @@ function stripReasoningTags(value) {
     .trim();
 }
 
-async function callOpenAISigninCodex({ instructions, input, settings, signal }) {
+async function callOpenAISigninCodex({ instructions, input, settings, signal, screenshot, visualContext }) {
   const prompt = `${instructions}\n\n${input}\n\nReturn only the JSON object. No markdown.`.slice(0, 30000);
   const outputPath = path.join(__dirname, `.codex-last-message-${process.pid}-${Date.now()}.txt`);
+  const validatedImages = visualContext?.tiles?.length
+    ? visualContext.tiles
+    : validateProviderImages(screenshot ? [screenshot] : []);
+  const materialized = validatedImages.length ? materializeProviderImages(validatedImages) : null;
 
   try {
-    const { stdout } = await runCodexExec({ settings, prompt, outputPath, signal });
+    const { stdout } = await runCodexExec({
+      settings,
+      prompt,
+      outputPath,
+      imagePaths: materialized?.imagePaths || [],
+      signal
+    });
 
     if (fs.existsSync(outputPath)) {
       return fs.readFileSync(outputPath, "utf8");
@@ -1521,15 +1670,18 @@ async function callOpenAISigninCodex({ instructions, input, settings, signal }) 
     );
   } finally {
     fs.rmSync(outputPath, { force: true });
+    materialized?.cleanup();
   }
 }
 
-async function callSelectedProviderJson({ provider, instructions, input, settings, screenshot, signal, responseFormat }) {
+async function callSelectedProviderJson({ provider, instructions, input, settings, screenshot, visualContext, signal, responseFormat }) {
   const driver = createRuntimeProviderDriver(provider, settings, {
-    codexExecutor: ({ prompt, signal: executionSignal }) => callOpenAISigninCodex({
+    codexExecutor: ({ prompt, screenshot: executionScreenshot, visualContext: executionVisualContext, signal: executionSignal }) => callOpenAISigninCodex({
       instructions: "",
       input: prompt,
       settings,
+      screenshot: executionScreenshot,
+      visualContext: executionVisualContext,
       signal: executionSignal
     })
   });
@@ -1537,6 +1689,7 @@ async function callSelectedProviderJson({ provider, instructions, input, setting
     instructions,
     input,
     screenshot,
+    visualContext,
     signal,
     schema: responseFormat?.schema,
     schemaName: responseFormat?.name
@@ -1549,12 +1702,13 @@ function sendSse(res, event, data) {
   res.write(`data: ${JSON.stringify(data || {})}\n\n`);
 }
 
-function runCodexExec({ settings, prompt, outputPath, signal }) {
+function runCodexExec({ settings, prompt, outputPath, imagePaths = [], signal }) {
   return new Promise((resolve, reject) => {
     const args = buildCodexExecArgs({
       baseArgs: settings.codexBaseArgs,
       model: settings.codexModel,
-      outputPath
+      outputPath,
+      imagePaths
     });
     const child = spawn(settings.codexCommand, args, {
       cwd: __dirname,
@@ -1567,6 +1721,7 @@ function runCodexExec({ settings, prompt, outputPath, signal }) {
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener?.("abort", abortHandler);
       child.kill("SIGTERM");
       reject(new Error("Codex exec timed out after 120 seconds."));
     }, 120000);
@@ -1574,6 +1729,7 @@ function runCodexExec({ settings, prompt, outputPath, signal }) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener?.("abort", abortHandler);
       child.kill("SIGTERM");
       reject(new Error("Request aborted."));
     };
@@ -1627,7 +1783,7 @@ function runCodexExec({ settings, prompt, outputPath, signal }) {
 
 async function buildAgentFinalResponse({ body, signal }) {
   const requestCorrelationId = correlationId();
-  const { task, provider: requestedProvider, url, title, page: rawPage, files } = body || {};
+  const { task, provider: requestedProvider, model: requestedModel, url, title, page: rawPage, files } = body || {};
 
   if (!task || !rawPage) {
     const error = new Error("Missing task or page context.");
@@ -1635,7 +1791,7 @@ async function buildAgentFinalResponse({ body, signal }) {
     throw error;
   }
 
-  const settings = getEffectiveSettings(requestedProvider);
+  const settings = getEffectiveSettings(requestedProvider, requestedModel);
   const allowSubmit = taskExplicitlyAllowsSubmit(task);
   const page = normalizePage(rawPage);
   const attachedFiles = normalizeAttachments(files);
@@ -1805,7 +1961,7 @@ app.get("/workflow-profiles", (req, res) => {
 app.post("/workflow-runs", async (req, res) => {
   try {
     const profile = workflowProfile(String(req.body?.profileId || UROLITHIASIS_PROFILE_ID));
-    const settings = getEffectiveSettings(req.body?.provider);
+    const settings = getEffectiveSettings(req.body?.provider, req.body?.model);
     const consent = requireWorkflowConsent(profile, settings, Boolean(req.body?.saveCloudConsent));
     let queueInput = req.body?.queue;
     let workbookMeta = {};
@@ -1953,8 +2109,19 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     const record = workflowRecord(run, req.params.recordId);
     const profile = workflowProfile(run.profileId);
     const adapter = workflowAdapterFor(profile);
-    const settings = getEffectiveSettings(req.body?.provider || run.metadata?.provider);
+    const settings = getEffectiveSettings(run.metadata?.provider, run.metadata?.model);
     requireWorkflowConsent(profile, settings, false);
+    const visualContext = req.body?.visualContext ? validateVisualContext(req.body.visualContext) : null;
+    if (visualContext && (!profile.cloudPolicy?.screenshotsAllowed || !profile.cloudPolicy?.fullPageSnapshotsAllowed)) {
+      const error = new Error("This workflow profile does not allow full-page visual fallback.");
+      error.statusCode = 409;
+      throw error;
+    }
+    if (visualContext && !providerSupportsFullPageVisualFallback(settings.provider)) {
+      const error = new Error("The selected workflow provider does not support visual fallback.");
+      error.statusCode = 409;
+      throw error;
+    }
     const contextKey = workflowContextKey(run.id, record.id);
     const contextPayload = req.body?.context || (req.body?.page ? { fullPage: req.body.page } : null);
     if (!contextPayload) throw new Error("A current page snapshot or context delta is required.");
@@ -1975,7 +2142,8 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       profile,
       record,
       page: promptPage,
-      redactIdentifiers: providerNeedsWorkflowConsent(settings.provider)
+      redactIdentifiers: providerNeedsWorkflowConsent(settings.provider),
+      visualContext
     });
     workflowDiagnostics.record(run.id, {
       correlationId: requestCorrelationId,
@@ -1986,7 +2154,9 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       model: modelForSettings(settings),
       recordOrdinal: record.queueIndex,
       contextBytes: Buffer.byteLength(input, "utf8"),
-      cacheHit: resolvedContext.cacheHit
+      cacheHit: resolvedContext.cacheHit,
+      visualFallback: Boolean(visualContext),
+      tileCount: visualContext?.tiles.length || 0
     });
     const providerResult = await callSelectedProviderJson({
       provider: settings.provider,
@@ -1994,6 +2164,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       input,
       settings,
       screenshot: null,
+      visualContext,
       signal: providerAbortController.signal,
       responseFormat: WORKFLOW_RESPONSE_FORMAT
     });
@@ -2002,7 +2173,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     const proposedAction = assertSingleWorkflowAction(parsed);
 
     const phaseFieldIds = adapter.phaseFieldIds(profile, record.phase, Object.keys(UROLITHIASIS_FIELD_SCHEMA));
-    const fieldsUpdated = applyWorkflowFieldUpdates(record, parsed.fields, phaseFieldIds);
+    const fieldsUpdated = applyWorkflowFieldUpdates(record, visualContext ? [] : parsed.fields, phaseFieldIds);
     const nextPhase = String(parsed.phase || "");
     if (profile.phases.includes(nextPhase) && adapter.transitionAllowed(profile, record.phase, nextPhase)) {
       record.phase = nextPhase;
@@ -2012,7 +2183,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     saveRecordAudit(record, "model_workflow_step", { fields: fieldsUpdated, phase: record.phase });
     const validation = assessUrolithiasisReview(record);
     applyFirstRecordCheckpoint(run, record, validation.reviewReady, nowIso());
-    const actionValidation = validateCollectionActions(proposedAction ? [proposedAction] : [], page);
+    const actionValidation = validateWorkflowAction(proposedAction, page, visualContext);
     const adapterBlockedActions = actionValidation.validActions.filter(action => !adapter.actionAllowed(profile, action));
     const adapterAllowedActions = actionValidation.validActions.filter(action => adapter.actionAllowed(profile, action));
     const saved = await workflowStore.save(run);
@@ -2033,7 +2204,9 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       foundFieldCount: Object.values(record.fields || {}).filter(field => field?.status === "found").length,
       unresolvedFieldCount: Object.values(record.fields || {}).filter(field => field?.status === "unresolved").length,
       evidenceCoveragePercent: validation.evidenceCoveragePercent,
-      cacheHit: resolvedContext.cacheHit
+      cacheHit: resolvedContext.cacheHit,
+      visualFallback: Boolean(visualContext),
+      tileCount: visualContext?.tiles.length || 0
     });
 
     res.json({
@@ -2055,6 +2228,9 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       contextCursor: resolvedContext.cursor,
       regionHashCount: resolvedContext.regionHashCount,
       cacheHit: resolvedContext.cacheHit,
+      visualFallbackUsed: Boolean(visualContext),
+      visualCaptureId: visualContext?.captureId || "",
+      visualTileCount: visualContext?.tiles.length || 0,
       validation,
       run: workflowRunPayload(saved)
     });
@@ -2170,6 +2346,14 @@ app.post("/settings", (req, res) => {
   const current = readRuntimeSecrets();
   const next = { ...current };
   const normalizedProvider = normalizeProvider(provider || current.provider || process.env.RUNTIME_PROVIDER || "openai_api_key");
+
+  if (normalizedProvider === "openai_signin_codex") {
+    try {
+      assertSupportedCodexSigninModel(model);
+    } catch (error) {
+      return res.status(error.statusCode || 400).json({ error: error.message });
+    }
+  }
 
   if (provider) {
     next.provider = normalizedProvider;
@@ -2384,6 +2568,7 @@ app.post("/collection/step", async (req, res) => {
       runState,
       page: rawPage,
       provider: requestedProvider,
+      model: requestedModel,
       files
     } = req.body || {};
 
@@ -2391,7 +2576,7 @@ app.post("/collection/step", async (req, res) => {
       return res.status(400).json({ error: "Missing task or page snapshot." });
     }
 
-    const settings = getEffectiveSettings(requestedProvider);
+    const settings = getEffectiveSettings(requestedProvider, requestedModel);
     const limits = normalizeLimits(requestedLimits);
     const requestedFields = normalizeCollectionFields(fields);
     const attachedFiles = normalizeAttachments(files);
@@ -2529,7 +2714,7 @@ app.post("/agent/stream", async (req, res) => {
   });
 
   try {
-    const { task, provider: requestedProvider, page: rawPage, files } = req.body || {};
+    const { task, provider: requestedProvider, model: requestedModel, page: rawPage, files } = req.body || {};
 
     if (!task || !rawPage) {
       sendSse(res, "error", { error: "Missing task or page context." });
@@ -2538,7 +2723,7 @@ app.post("/agent/stream", async (req, res) => {
       return;
     }
 
-    const settings = getEffectiveSettings(requestedProvider);
+    const settings = getEffectiveSettings(requestedProvider, requestedModel);
     const page = normalizePage(rawPage);
     const attachedFiles = normalizeAttachments(files);
     const warnings = [...page.warnings];

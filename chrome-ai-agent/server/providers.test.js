@@ -55,6 +55,7 @@ test("runtime metadata and non-probing health are available without provider cal
   const status = await runtimeProviderStatus("openai_signin_codex", SETTINGS, { codexExecutor: async () => "{}" });
   assert.equal(status.health.ok, true);
   assert.equal(status.capabilities.cancellation, true);
+  assert.equal(status.capabilities.images, true);
 });
 
 test("OpenAI uses native JSON Schema output and returns normalized metadata", async () => {
@@ -155,9 +156,11 @@ test("both Ollama variants preserve their message conventions and normalized out
   assert.deepEqual(requests[0].body.response_format, { type: "json_object" });
 });
 
-test("Codex supports injected execution, cancellation signals, and structured parsing", async () => {
+test("Codex supports injected execution, image context, cancellation signals, and structured parsing", async () => {
   let captured;
   const signal = new AbortController().signal;
+  const screenshot = { dataUrl: "data:image/png;base64,AA==" };
+  const visualContext = { captureId: "visual-test" };
   const executor = async request => {
     captured = request;
     return {
@@ -175,12 +178,16 @@ test("Codex supports injected execution, cancellation signals, and structured pa
     instructions: "System",
     input: "Input",
     schema: { type: "object" },
+    screenshot,
+    visualContext,
     signal
   });
 
   assert.deepEqual(result.output, { phase: "labs" });
   assert.equal(result.requestId, "codex-request");
   assert.equal(captured.signal, signal);
+  assert.equal(captured.screenshot, screenshot);
+  assert.equal(captured.visualContext, visualContext);
   assert.match(captured.prompt, /Return only valid JSON/);
 });
 

@@ -1,9 +1,9 @@
-import { createDriverRuntime, ProviderDriverError, publicDriverConfig, runMeasured } from "./contracts.js";
+import { createDriverRuntime, publicDriverConfig, runMeasured } from "./contracts.js";
 
 const CAPABILITIES = Object.freeze({
   structuredGeneration: true,
   nativeJsonSchema: false,
-  images: false,
+  images: true,
   usage: false,
   cancellation: true,
   healthChecks: true,
@@ -38,11 +38,9 @@ export function createCodexDriver({ settings = {}, executor, ...runtimeOptions }
       return health(this, true, "probe_unavailable");
     },
     generateText(request) {
-      assertNoImage(request);
       return runMeasured({ driver: this, request, invoke: requestId => invokeCodex(executor, settings, this.model, request, requestId) });
     },
     generateJson(request) {
-      assertNoImage(request);
       const schemaPrompt = request.schema ? `\nJSON Schema:\n${JSON.stringify(request.schema)}` : "";
       return runMeasured({
         driver: this,
@@ -58,10 +56,6 @@ export function createCodexDriver({ settings = {}, executor, ...runtimeOptions }
   return driver;
 }
 
-function assertNoImage(request) {
-  if (request?.screenshot) throw new ProviderDriverError("unsupported_capability", "Codex CLI provider does not accept image input.");
-}
-
 async function invokeCodex(executor, settings, model, request, requestId, warnings = []) {
   if (typeof executor !== "function" && typeof executor?.execute !== "function") {
     throw new Error("Codex executor is not configured.");
@@ -71,6 +65,8 @@ async function invokeCodex(executor, settings, model, request, requestId, warnin
     settings,
     model,
     prompt: `${request.instructions}\n\n${request.input}`.slice(0, request.maxInputCharacters || 30000),
+    screenshot: request.screenshot || null,
+    visualContext: request.visualContext || null,
     signal: request.signal,
     requestId
   });

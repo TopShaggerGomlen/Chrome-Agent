@@ -28,7 +28,12 @@ async function startServer() {
   const port = await freePort();
   const child = spawn(process.execPath, ["index.js"], {
     cwd: serverDir,
-    env: { ...process.env, PORT: String(port), RUNTIME_SECRETS_PATH: path.join(tempDir, "runtime.json") },
+    env: {
+      ...process.env,
+      PORT: String(port),
+      RUNTIME_SECRETS_PATH: path.join(tempDir, "runtime.json"),
+      WORKFLOW_RUNS_DIR: path.join(tempDir, "workflow-runs")
+    },
     stdio: ["ignore", "pipe", "pipe"]
   });
   let output = "";
@@ -154,6 +159,62 @@ test("local backend pairs one extension and rejects cross-origin or unpaired set
   }
 });
 
+test("OpenAI sign-in settings accept only the supported GPT-5.6 models", async () => {
+  const server = await startServer();
+
+  try {
+    const pairResponse = await fetch(`${server.baseUrl}/pair`, {
+      method: "POST",
+      headers: { Origin: extensionOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ extensionId, pairingCode: server.pairingCode })
+    });
+    const { backendToken } = await pairResponse.json();
+    const headers = {
+      Origin: extensionOrigin,
+      Authorization: `Bearer ${backendToken}`,
+      "Content-Type": "application/json"
+    };
+
+    for (const model of ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"]) {
+      const response = await fetch(`${server.baseUrl}/settings`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ provider: "openai_signin_codex", model })
+      });
+      assert.equal(response.status, 200);
+    }
+
+    const invalid = await fetch(`${server.baseUrl}/settings`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "openai_signin_codex", model: "gpt-5.5" })
+    });
+    assert.equal(invalid.status, 400);
+
+    const settings = await fetch(`${server.baseUrl}/settings`, { headers }).then(response => response.json());
+    assert.equal(settings.provider, "openai_signin_codex");
+    assert.equal(settings.codexModel, "gpt-5.6-luna");
+
+    const workflowResponse = await fetch(`${server.baseUrl}/workflow-runs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        profileId: "urolithiasis-v3",
+        provider: "openai_signin_codex",
+        model: "gpt-5.6-terra",
+        queue: "12345,2026-01-10",
+        saveCloudConsent: true
+      })
+    });
+    assert.equal(workflowResponse.status, 201);
+    const workflow = await workflowResponse.json();
+    assert.equal(workflow.metadata.provider, "openai_signin_codex");
+    assert.equal(workflow.metadata.model, "gpt-5.6-terra");
+  } finally {
+    await server.close();
+  }
+});
+
 test("workflow routes use the provider driver contract, strict action protocol, budgets, and diagnostics", async () => {
   const server = await startServer();
   const fakeOllama = await startFakeOllama();
@@ -177,6 +238,8 @@ test("workflow routes use the provider driver contract, strict action protocol, 
     const providerStatus = await statusResponse.json();
     assert.equal(providerStatus.providers.length, 5);
     assert.ok(providerStatus.providers.every(provider => provider.capabilities.structuredGeneration));
+    assert.equal(providerStatus.providers.find(provider => provider.id === "openai_signin_codex")?.capabilities.images, true);
+    assert.equal(providerStatus.providers.find(provider => provider.id === "gpt_oss_20b_ollama")?.capabilities.images, false);
     assert.doesNotMatch(JSON.stringify(providerStatus), /backendToken|apiKey/i);
 
     const createResponse = await fetch(`${server.baseUrl}/workflow-runs`, {
@@ -265,6 +328,50 @@ test("workflow routes use the provider driver contract, strict action protocol, 
     const oversized = await fetch(planUrl, { method: "POST", headers, body: JSON.stringify({ provider: "gpt_oss_20b_ollama", context: hugeContext }) });
     assert.equal(oversized.status, 413);
     assert.equal((await oversized.json()).code, "CONTEXT_BUDGET_EXCEEDED");
+
+    const invalidVisual = await fetch(planUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        context,
+        visualContext: {
+          captureId: "invalid",
+          coordinateSpace: "document-css-px",
+          contentWidth: 100,
+          contentHeight: 100,
+          tiles: []
+        }
+      })
+    });
+    assert.equal(invalidVisual.status, 400);
+    assert.equal((await invalidVisual.json()).code, "INVALID_VISUAL_CONTEXT");
+
+    const unsupportedVisual = await fetch(planUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        context,
+        visualContext: {
+          captureId: "visual-12345678",
+          coordinateSpace: "document-css-px",
+          contentWidth: 100,
+          contentHeight: 100,
+          tiles: [{
+            index: 0,
+            row: 0,
+            column: 0,
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            mediaType: "image/png",
+            dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }]
+        }
+      })
+    });
+    assert.equal(unsupportedVisual.status, 409);
+    assert.match((await unsupportedVisual.json()).error, /does not support visual fallback/i);
 
     fakeOllama.setOutput({ reply: "General agent result.", actions: [] });
     const agentResponse = await fetch(`${server.baseUrl}/agent`, {

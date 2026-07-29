@@ -65,6 +65,25 @@ const fixtureServer = http.createServer((req, res) => {
     ));
   }
 
+  if (url.pathname === "/visual-canvas") {
+    return send(res, 200, "text/html", html(
+      "Full-page visual fixture",
+      `<h1>Visual navigation fixture</h1>
+       <div style="height:4400px"></div>
+       <canvas id="visual-control" width="280" height="100" aria-label="Canvas navigation control"
+         style="position:absolute;left:40px;top:4300px"></canvas>
+       <output id="visual-count">0</output>`,
+      `const canvas = document.querySelector('#visual-control');
+       const context = canvas.getContext('2d');
+       context.fillStyle = '#1769aa';
+       context.fillRect(0, 0, canvas.width, canvas.height);
+       canvas.addEventListener('click', () => {
+         document.querySelector('#visual-count').textContent =
+           String(Number(document.querySelector('#visual-count').textContent || 0) + 1);
+       });`
+    ));
+  }
+
   if (url.pathname === "/emr") {
     return send(res, 200, "text/html", html(
       "Redacted EMR",
@@ -197,6 +216,7 @@ const testState = {
   workflowRun: stoppedRun(),
   workflowPlanStarted: 0,
   workflowPlanCompleted: 0,
+  workflowVisualPlanCount: 0,
   workflowStopCalls: 0,
   workflowContinueCalls: 0,
   latePlanRejected: false,
@@ -219,6 +239,7 @@ function configureTestState(configuration = {}) {
   testState.agentRequestStarted = 0;
   testState.workflowPlanStarted = 0;
   testState.workflowPlanCompleted = 0;
+  testState.workflowVisualPlanCount = 0;
   testState.workflowStopCalls = 0;
   testState.workflowContinueCalls = 0;
   testState.latePlanRejected = false;
@@ -240,6 +261,7 @@ function publicTestState() {
     agentRequestStarted: testState.agentRequestStarted,
     workflowPlanStarted: testState.workflowPlanStarted,
     workflowPlanCompleted: testState.workflowPlanCompleted,
+    workflowVisualPlanCount: testState.workflowVisualPlanCount,
     workflowStopCalls: testState.workflowStopCalls,
     workflowContinueCalls: testState.workflowContinueCalls,
     latePlanRejected: testState.latePlanRejected,
@@ -345,7 +367,15 @@ const backendServer = http.createServer(async (req, res) => {
       profileId: "urolithiasis-v3",
       status: workbookRun ? "awaiting_first_review" : "active",
       revision: 1,
-      metadata: {},
+      metadata: testState.scenario === "visual-fallback"
+        ? { provider: "openai_signin_codex", model: "gpt-5.6-sol" }
+        : {},
+      workflowPolicy: testState.scenario === "visual-fallback"
+        ? {
+            mode: "read_only",
+            cloudPolicy: { screenshotsAllowed: true, fullPageSnapshotsAllowed: true }
+          }
+        : undefined,
       workbookId: body.workbookId,
       pathAlias: body.pathAlias || "demo",
       records: Array.from({ length: recordCount }, (_, index) => workflowRecord(`record-redacted-00${index + 1}`, index, workbookRun ? "review" : "patient_search"))
@@ -374,6 +404,7 @@ const backendServer = http.createServer(async (req, res) => {
 
   const planMatch = url.pathname.match(/^\/workflow-runs\/([^/]+)\/records\/([^/]+)\/plan$/);
   if (req.method === "POST" && planMatch && testState.workflowRun?.id === planMatch[1]) {
+    const body = await readJsonBody(req);
     const recordId = planMatch[2];
     const plannerRevision = testState.workflowRun.revision;
     testState.workflowPlanStarted += 1;
@@ -395,6 +426,30 @@ const backendServer = http.createServer(async (req, res) => {
     if (recordIndex === 1 && !testState.workflowRun.metadata.firstRecordApproved) {
       testState.secondRecordPlannedBeforeApproval = true;
       return json(res, req, 409, { error: "Approve the first patient before continuing." });
+    }
+
+    if (testState.scenario === "visual-fallback") {
+      testState.workflowPlanCompleted += 1;
+      if (body.visualContext) {
+        testState.workflowVisualPlanCount += 1;
+        return json(res, req, 200, {
+          ...workflowStep(testState.workflowRun, { done: false }),
+          action: {
+            type: "visualClick",
+            captureId: body.visualContext.captureId,
+            coordinateSpace: "document-css-px",
+            x: 180,
+            y: 4350,
+            description: "Open the safe canvas section"
+          },
+          visualFallbackUsed: true,
+          visualCaptureId: body.visualContext.captureId,
+          visualTileCount: body.visualContext.tiles.length
+        });
+      }
+      return json(res, req, 200, workflowStep(testState.workflowRun, {
+        done: testState.workflowVisualPlanCount > 0
+      }));
     }
 
     const records = testState.workflowRun.records.map((record, index) => index === recordIndex ? { ...record, phase: "review" } : record);

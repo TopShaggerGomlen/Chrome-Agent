@@ -6,6 +6,13 @@ const CONTEXT_TARGET_TTL_MS = 30 * 60 * 1000;
 const MAX_CONTEXT_TARGETS = 80;
 const VIEWER_LEASE_TTL_MS = 2 * 60 * 1000;
 const MAX_VIEWER_LEASES = 24;
+const VISUAL_TILE_SIZE = 4096;
+const VISUAL_TILE_OVERLAP = 128;
+const VISUAL_MAX_TILES = 32;
+const VISUAL_MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+const VISUAL_CAPTURE_TTL_MS = 10 * 60 * 1000;
+const VISUAL_MAX_CAPTURES = 8;
+const VISUAL_PATCH_DIFFERENCE_LIMIT = 0.2;
 
 // These limits are enforced in the service worker, so a content-script change
 // cannot accidentally cause an unbounded model payload.
@@ -45,6 +52,7 @@ const committedDocuments = new Map();
 // A tab is never selected merely because an unrelated, already-open tab has a
 // PACS-looking title.
 const viewerLeases = new Map();
+const visualCaptures = new Map();
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
@@ -102,6 +110,10 @@ chrome.tabs.onRemoved.addListener(tabId => {
       lease.status = "lost";
       lease.error = "The associated viewer tab was closed.";
     }
+  }
+
+  for (const [captureId, capture] of visualCaptures) {
+    if (capture.tabId === tabId) visualCaptures.delete(captureId);
   }
 
   trimTargets();
@@ -249,6 +261,13 @@ function newViewerLeaseId() {
     ? globalThis.crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   return `viewer-${suffix}`;
+}
+
+function newVisualCaptureId() {
+  const suffix = globalThis.crypto?.randomUUID
+    ? globalThis.crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return `visual-${suffix}`;
 }
 
 function normalizeViewerExpectation(value) {
@@ -729,6 +748,229 @@ async function captureScreenshotForTab(tab) {
   return screenshot;
 }
 
+function trimVisualCaptures() {
+  const cutoff = Date.now() - VISUAL_CAPTURE_TTL_MS;
+  for (const [captureId, capture] of visualCaptures) {
+    if (Date.parse(capture.capturedAt || "") < cutoff) visualCaptures.delete(captureId);
+  }
+  while (visualCaptures.size > VISUAL_MAX_CAPTURES) {
+    visualCaptures.delete(visualCaptures.keys().next().value);
+  }
+}
+
+function visualTileRanges(total, tileSize = VISUAL_TILE_SIZE, overlap = VISUAL_TILE_OVERLAP) {
+  const ranges = [];
+  let start = 0;
+  while (start < total) {
+    const size = Math.min(tileSize, total - start);
+    ranges.push({ start, size });
+    if (start + size >= total) break;
+    start += Math.max(1, size - overlap);
+  }
+  return ranges;
+}
+
+function publicVisualCapture(capture) {
+  return {
+    captureId: capture.captureId,
+    url: capture.url,
+    documentId: capture.documentId,
+    capturedAt: capture.capturedAt,
+    coordinateSpace: "document-css-px",
+    contentWidth: capture.contentWidth,
+    contentHeight: capture.contentHeight,
+    deviceScaleFactor: capture.deviceScaleFactor,
+    tileOverlap: VISUAL_TILE_OVERLAP,
+    totalBytes: capture.totalBytes,
+    tiles: capture.tiles.map(tile => ({
+      index: tile.index,
+      row: tile.row,
+      column: tile.column,
+      x: tile.x,
+      y: tile.y,
+      width: tile.width,
+      height: tile.height,
+      mediaType: tile.mediaType,
+      bytes: tile.bytes,
+      dataUrl: tile.dataUrl
+    }))
+  };
+}
+
+async function captureFullPageVisual(target, { remember = true } = {}) {
+  const verified = await validateActionTarget({ ...target, frameId: 0 });
+  if (verified.error) throw new Error(verified.error);
+  const debuggerTarget = { tabId: target.tabId };
+  let attached = false;
+
+  try {
+    await debuggerAttach(debuggerTarget, "1.3");
+    attached = true;
+    await debuggerSendCommand(debuggerTarget, "Page.enable");
+    const metrics = await debuggerSendCommand(debuggerTarget, "Page.getLayoutMetrics");
+    const contentSize = metrics.cssContentSize || metrics.contentSize || {};
+    const contentWidth = Math.ceil(Number(contentSize.width) || 0);
+    const contentHeight = Math.ceil(Number(contentSize.height) || 0);
+
+    if (!contentWidth || !contentHeight) throw new Error("The page did not report a capturable document size.");
+
+    const xRanges = visualTileRanges(contentWidth);
+    const yRanges = visualTileRanges(contentHeight);
+    if (xRanges.length * yRanges.length > VISUAL_MAX_TILES) {
+      const error = new Error(`Full-page visual capture needs ${xRanges.length * yRanges.length} tiles, exceeding the ${VISUAL_MAX_TILES}-tile limit.`);
+      error.code = "VISUAL_CAPTURE_TOO_LARGE";
+      throw error;
+    }
+
+    const tiles = [];
+    let totalBytes = 0;
+    for (let row = 0; row < yRanges.length; row += 1) {
+      for (let column = 0; column < xRanges.length; column += 1) {
+        const xRange = xRanges[column];
+        const yRange = yRanges[row];
+        const result = await debuggerSendCommand(debuggerTarget, "Page.captureScreenshot", {
+          format: "png",
+          captureBeyondViewport: true,
+          fromSurface: true,
+          clip: {
+            x: xRange.start,
+            y: yRange.start,
+            width: xRange.size,
+            height: yRange.size,
+            scale: 1
+          }
+        });
+        const data = String(result.data || "");
+        const bytes = Math.floor(data.length * 0.75);
+        totalBytes += bytes;
+        if (!data || totalBytes > VISUAL_MAX_TOTAL_BYTES) {
+          const error = new Error(`Full-page visual capture exceeds the ${VISUAL_MAX_TOTAL_BYTES}-byte limit.`);
+          error.code = "VISUAL_CAPTURE_TOO_LARGE";
+          throw error;
+        }
+        tiles.push({
+          index: tiles.length,
+          row,
+          column,
+          x: xRange.start,
+          y: yRange.start,
+          width: xRange.size,
+          height: yRange.size,
+          mediaType: "image/png",
+          bytes,
+          dataUrl: `data:image/png;base64,${data}`
+        });
+      }
+    }
+
+    const capture = {
+      captureId: newVisualCaptureId(),
+      tabId: target.tabId,
+      url: verified.tab.url || target.url || "",
+      documentId: verified.documentId || target.documentId || "",
+      capturedAt: nowIso(),
+      contentWidth,
+      contentHeight,
+      deviceScaleFactor: Number(metrics.cssVisualViewport?.scale) || 1,
+      totalBytes,
+      tiles
+    };
+    if (remember) {
+      trimVisualCaptures();
+      visualCaptures.set(capture.captureId, capture);
+    }
+    return capture;
+  } finally {
+    if (attached) await debuggerDetach(debuggerTarget);
+  }
+}
+
+async function captureVisualContextForMessage(message) {
+  const resolved = resolveActionTarget(message, { frameId: 0 });
+  if (resolved.error) return resolved;
+  try {
+    const capture = await captureFullPageVisual(resolved.target);
+    return {
+      ok: true,
+      visualContext: publicVisualCapture(capture),
+      target: { ...resolved.target, documentId: capture.documentId, url: capture.url }
+    };
+  } catch (error) {
+    return { error: error.message || "Could not capture the full page.", code: error.code || "VISUAL_CAPTURE_FAILED" };
+  }
+}
+
+function tileForVisualPoint(capture, x, y) {
+  return capture.tiles.find(tile =>
+    x >= tile.x && x < tile.x + tile.width && y >= tile.y && y < tile.y + tile.height
+  ) || null;
+}
+
+async function visualPatchVector(capture, x, y) {
+  const tile = tileForVisualPoint(capture, x, y);
+  if (!tile) throw new Error("Visual target is outside the captured tiles.");
+  const blob = await (await fetch(tile.dataUrl)).blob();
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const sampleSize = 96;
+    const relativeX = (x - tile.x) * (bitmap.width / tile.width);
+    const relativeY = (y - tile.y) * (bitmap.height / tile.height);
+    const sourceX = Math.max(0, Math.min(bitmap.width - sampleSize, relativeX - sampleSize / 2));
+    const sourceY = Math.max(0, Math.min(bitmap.height - sampleSize, relativeY - sampleSize / 2));
+    const sourceWidth = Math.min(sampleSize, bitmap.width - sourceX);
+    const sourceHeight = Math.min(sampleSize, bitmap.height - sourceY);
+    const canvas = new OffscreenCanvas(16, 16);
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    context.drawImage(bitmap, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, 16, 16);
+    const pixels = context.getImageData(0, 0, 16, 16).data;
+    const vector = [];
+    for (let index = 0; index < pixels.length; index += 4) {
+      vector.push(Math.round((pixels[index] * 0.299) + (pixels[index + 1] * 0.587) + (pixels[index + 2] * 0.114)));
+    }
+    return vector;
+  } finally {
+    bitmap.close?.();
+  }
+}
+
+function visualPatchDifference(left, right) {
+  if (!left?.length || left.length !== right?.length) return 1;
+  return left.reduce((sum, value, index) => sum + Math.abs(value - right[index]), 0) / (left.length * 255);
+}
+
+function visualReferenceForAction(action, target) {
+  const reference = action?.visualReference;
+  const patchVector = Array.isArray(reference?.patchVector) ? reference.patchVector.map(Number) : [];
+  const validVector = patchVector.length === 256 &&
+    patchVector.every(value => Number.isInteger(value) && value >= 0 && value <= 255);
+  const contentWidth = Number(reference?.contentWidth);
+  const contentHeight = Number(reference?.contentHeight);
+  const capturedAtMs = Date.parse(String(reference?.capturedAt || ""));
+  if (
+    !reference ||
+    String(reference.captureId || "") !== String(action.captureId || "") ||
+    !validVector ||
+    !Number.isFinite(capturedAtMs) ||
+    capturedAtMs < Date.now() - VISUAL_CAPTURE_TTL_MS ||
+    capturedAtMs > Date.now() + 60_000 ||
+    !Number.isFinite(contentWidth) || contentWidth < 1 ||
+    !Number.isFinite(contentHeight) || contentHeight < 1
+  ) {
+    return null;
+  }
+  return {
+    captureId: String(reference.captureId),
+    tabId: target.tabId,
+    url: String(reference.url || ""),
+    documentId: String(reference.documentId || ""),
+    capturedAt: new Date(capturedAtMs).toISOString(),
+    contentWidth,
+    contentHeight,
+    deviceScaleFactor: Number(reference.deviceScaleFactor) || 1,
+    patchVector
+  };
+}
+
 function flattenFrameTree(node, output = []) {
   if (!node?.frame) return output;
 
@@ -1157,8 +1399,186 @@ async function validateActionTarget(target) {
   return { tab, frame, documentId };
 }
 
+function visualActionBlocked(action, hit) {
+  const text = [
+    action?.description,
+    hit?.tag,
+    hit?.type,
+    hit?.role,
+    hit?.text,
+    hit?.ariaLabel,
+    hit?.title,
+    hit?.name
+  ].join(" ").toLowerCase();
+  const blockedTerms = [
+    "password", "passcode", "otp", "one-time", "credit card", "card number", "cvv", "cvc",
+    "payment", "purchase", "transfer", "crypto", "delete", "remove", "save", "update", "submit",
+    "approve", "confirm", "secret", "token", "pin"
+  ];
+  return hit?.disabled || hit?.inert || hit?.tag === "iframe" || blockedTerms.some(term => text.includes(term));
+}
+
+async function removeVisualPreview(tabId) {
+  const debuggerTarget = { tabId };
+  let attached = false;
+  try {
+    await debuggerAttach(debuggerTarget, "1.3");
+    attached = true;
+    await debuggerSendCommand(debuggerTarget, "Runtime.evaluate", {
+      expression: `document.getElementById("__chrome_ai_visual_preview__")?.remove()`
+    });
+  } catch {
+    // A missing/stale preview is harmless; freshness checks below still fail closed.
+  } finally {
+    if (attached) await debuggerDetach(debuggerTarget);
+  }
+}
+
+async function runVisualClick(message) {
+  const action = message.action || {};
+  if (action.type !== "visualClick") return { error: "Unsupported visual action." };
+  if (action.coordinateSpace !== "document-css-px" || !Number.isFinite(action.x) || !Number.isFinite(action.y)) {
+    return { error: "Visual click requires finite document CSS coordinates." };
+  }
+  trimVisualCaptures();
+
+  const resolved = resolveActionTarget(message, action);
+  if (resolved.error) return resolved;
+  const { target } = resolved;
+  const original = visualCaptures.get(String(action.captureId || ""));
+  const planned = original || visualReferenceForAction(action, target);
+  if (!planned) return { error: "The visual capture expired. Capture the full page and re-plan." };
+  const verified = await validateActionTarget({ ...target, frameId: 0 });
+  if (verified.error) return verified;
+  if (
+    planned.tabId !== target.tabId ||
+    (planned.url && verified.tab.url && planned.url !== verified.tab.url) ||
+    (planned.documentId && verified.documentId && planned.documentId !== verified.documentId)
+  ) {
+    return { error: "The visual target document changed after planning." };
+  }
+  if (
+    action.x < 0 || action.y < 0 ||
+    action.x >= planned.contentWidth || action.y >= planned.contentHeight
+  ) {
+    return { error: "Visual click coordinates are outside the captured document." };
+  }
+
+  if (!message.preview) await removeVisualPreview(target.tabId);
+
+  let fresh;
+  try {
+    fresh = await captureFullPageVisual({ ...target, frameId: 0 }, { remember: false });
+    if (
+      fresh.url !== planned.url ||
+      fresh.documentId !== planned.documentId ||
+      fresh.contentWidth !== planned.contentWidth ||
+      fresh.contentHeight !== planned.contentHeight ||
+      fresh.deviceScaleFactor !== planned.deviceScaleFactor
+    ) {
+      return { error: "The page layout changed after visual planning. Capture and plan again." };
+    }
+    const [beforePatch, afterPatch] = await Promise.all([
+      original ? visualPatchVector(original, action.x, action.y) : Promise.resolve(planned.patchVector),
+      visualPatchVector(fresh, action.x, action.y)
+    ]);
+    if (visualPatchDifference(beforePatch, afterPatch) > VISUAL_PATCH_DIFFERENCE_LIMIT) {
+      return { error: "The visual target region changed after planning. Capture and plan again." };
+    }
+  } catch (error) {
+    return { error: `Could not verify the visual target: ${error.message}` };
+  }
+
+  const debuggerTarget = { tabId: target.tabId };
+  let attached = false;
+  try {
+    await debuggerAttach(debuggerTarget, "1.3");
+    attached = true;
+    await debuggerSendCommand(debuggerTarget, "Page.enable");
+    await debuggerSendCommand(debuggerTarget, "Runtime.evaluate", {
+      expression: `window.scrollTo({left:${Math.max(0, action.x - 400)},top:${Math.max(0, action.y - 300)},behavior:"instant"})`
+    });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const located = await debuggerSendCommand(debuggerTarget, "Runtime.evaluate", {
+      returnByValue: true,
+      expression: `(() => {
+        const clientX = ${action.x} - window.scrollX;
+        const clientY = ${action.y} - window.scrollY;
+        const el = document.elementFromPoint(clientX, clientY);
+        if (!el) return { clientX, clientY, hit: null };
+        const text = String(el.innerText || el.textContent || "").replace(/\\s+/g, " ").slice(0, 240);
+        return {
+          clientX,
+          clientY,
+          hit: {
+            tag: String(el.tagName || "").toLowerCase(),
+            type: String(el.getAttribute?.("type") || "").toLowerCase(),
+            role: String(el.getAttribute?.("role") || "").toLowerCase(),
+            text,
+            ariaLabel: String(el.getAttribute?.("aria-label") || "").slice(0, 160),
+            title: String(el.getAttribute?.("title") || "").slice(0, 160),
+            name: String(el.getAttribute?.("name") || "").slice(0, 160),
+            disabled: Boolean(el.disabled || el.getAttribute?.("aria-disabled") === "true"),
+            inert: Boolean(el.inert || el.closest?.("[inert]"))
+          }
+        };
+      })()`
+    });
+    const point = located.result?.value || {};
+    if (!point.hit) return { error: "No current page element exists at the visual target." };
+    if (visualActionBlocked(action, point.hit)) {
+      return { error: "The visual target is sensitive, write-like, destructive, disabled, or inaccessible." };
+    }
+
+    if (message.preview) {
+      await debuggerSendCommand(debuggerTarget, "Runtime.evaluate", {
+        expression: `(() => {
+          document.getElementById("__chrome_ai_visual_preview__")?.remove();
+          const marker = document.createElement("div");
+          marker.id = "__chrome_ai_visual_preview__";
+          Object.assign(marker.style, {
+            position:"fixed",left:"${point.clientX - 18}px",top:"${point.clientY - 18}px",
+            width:"36px",height:"36px",border:"3px solid #ff8a00",borderRadius:"50%",
+            boxShadow:"0 0 0 4px rgba(255,138,0,.25)",zIndex:"2147483647",
+            pointerEvents:"none"
+          });
+          document.documentElement.appendChild(marker);
+          setTimeout(() => marker.remove(), 3000);
+        })()`
+      });
+      return { ok: true, result: "visual target previewed", captureId: planned.captureId };
+    }
+
+    await debuggerSendCommand(debuggerTarget, "Input.dispatchMouseEvent", {
+      type: "mouseMoved",
+      x: point.clientX,
+      y: point.clientY
+    });
+    await debuggerSendCommand(debuggerTarget, "Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x: point.clientX,
+      y: point.clientY,
+      button: "left",
+      clickCount: 1
+    });
+    await debuggerSendCommand(debuggerTarget, "Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x: point.clientX,
+      y: point.clientY,
+      button: "left",
+      clickCount: 1
+    });
+    return { ok: true, result: "visual target clicked", captureId: planned.captureId };
+  } catch (error) {
+    return { error: `Could not run the visual click: ${error.message}` };
+  } finally {
+    if (attached) await debuggerDetach(debuggerTarget);
+  }
+}
+
 async function runActionInFrame(message) {
   const action = message.action || {};
+  if (action.type === "visualClick") return runVisualClick(message);
   if (message.collection && action.type === "dismissAlert") {
     return dismissAlertInTarget(message);
   }
@@ -1255,6 +1675,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })
       .then(sendResponse)
       .catch(error => sendResponse({ error: error.message || "Could not collect page context." }));
+    return true;
+  }
+
+  if (message?.type === "GET_WORKFLOW_VISUAL_CONTEXT") {
+    captureVisualContextForMessage(message)
+      .then(sendResponse)
+      .catch(error => sendResponse({ error: error.message || "Could not capture full-page visual context.", code: error.code || "VISUAL_CAPTURE_FAILED" }));
     return true;
   }
 
