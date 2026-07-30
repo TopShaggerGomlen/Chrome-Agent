@@ -1667,6 +1667,24 @@ function workflowRegionHash(value) {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
+function workflowReviewStatusMessage(validation = {}) {
+  const missing = Array.isArray(validation.missing) ? validation.missing.length : 0;
+  const blockingErrors = Array.isArray(validation.blockingErrors) ? validation.blockingErrors.length : 0;
+  const unresolved = Array.isArray(validation.unresolved) ? validation.unresolved.length : 0;
+  const plural = (count, singular, pluralForm = `${singular}s`) => count === 1 ? singular : pluralForm;
+
+  if (missing) {
+    return { text: `Workflow incomplete: ${missing} ${plural(missing, "field")} ${missing === 1 ? "has" : "have"} not been collected.`, tone: "danger" };
+  }
+  if (blockingErrors) {
+    return { text: `Patient requires review: ${blockingErrors} validation ${plural(blockingErrors, "rule")} failed.`, tone: "danger" };
+  }
+  if (unresolved) {
+    return { text: `Patient is ready for review with ${unresolved} unresolved ${plural(unresolved, "field")}.`, tone: "warning" };
+  }
+  return { text: "Patient is ready for review.", tone: validation.reviewReady ? "success" : "danger" };
+}
+
 function workflowObservationFingerprint(page) {
   return workflowRegionHash({
     url: String(page?.url || ""),
@@ -1699,6 +1717,121 @@ function workflowObservationFingerprint(page) {
       Number(region?.scrollTop || 0)
     ])
   });
+}
+
+const ACTIVE_PROBLEMS_NEXT_LABEL = "active problems next page";
+const ACTIVE_PROBLEMS_PREVIOUS_LABEL = "active problems previous page";
+const OPERATIVE_FORMS_ACCESSIBLE_NAME = "operative forms has data loading";
+
+function activeProblemsNormalized(value) {
+  return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function activeProblemsSemanticValues(element) {
+  return [...new Set([
+    element?.ariaLabel,
+    element?.label,
+    element?.text,
+    element?.valueText,
+    element?.name
+  ].map(activeProblemsNormalized).filter(Boolean))];
+}
+
+function exactOperativeFormsControls(snapshot) {
+  return (snapshot?.elements || []).filter(element => {
+    const accessibleValues = [
+      element?.ariaLabel,
+      element?.label,
+      element?.text,
+      element?.valueText
+    ].map(activeProblemsNormalized);
+    return element?.visible !== false && element?.enabled !== false && !element?.disabled &&
+      accessibleValues.includes(OPERATIVE_FORMS_ACCESSIBLE_NAME);
+  });
+}
+
+function activeProblemsHeadingObserved(snapshot) {
+  return /\bactive\s+problems\b/.test([
+    snapshot?.title,
+    snapshot?.text
+  ].map(activeProblemsNormalized).join(" "));
+}
+
+function activeProblemsFrameObserved(snapshot, frameId) {
+  const expectedFrameId = Number(frameId || 0);
+  return [...(snapshot?.frames || []), ...(snapshot?.accessibleFrames || [])]
+    .some(frame => Number(frame?.frameId || 0) === expectedFrameId);
+}
+
+function activeProblemsPaginators(snapshot) {
+  return (snapshot?.elements || [])
+    .map(element => ({ element, values: activeProblemsSemanticValues(element) }))
+    .filter(candidate => candidate.values.includes(ACTIVE_PROBLEMS_NEXT_LABEL) ||
+      candidate.values.includes(ACTIVE_PROBLEMS_PREVIOUS_LABEL));
+}
+
+function activeProblemsPanelScope(element) {
+  const capturedValues = [element?.selector, element?.name]
+    .map(value => String(value || "").trim().replace(/^#/, ""));
+  for (const value of capturedValues) {
+    const match = value.match(/^(.+)-misc-(?:next|prev)page$/i);
+    const scope = match?.[1] || "";
+    if (/(?:^|[_-])(?:pa)?problems?(?:[_-]|$)/i.test(scope)) return activeProblemsNormalized(scope);
+  }
+  return "";
+}
+
+function activeProblemsElementBelongsToPanel(element, panelScope) {
+  return [element?.selector, element?.name]
+    .map(value => activeProblemsNormalized(String(value || "").trim().replace(/^#/, "")))
+    .some(value => value === panelScope || value.startsWith(`${panelScope}-`) || value.startsWith(`${panelScope}_`));
+}
+
+function activeProblemsChunks(snapshot, frameId) {
+  return (snapshot?.chunks || [])
+    .filter(chunk => Number(chunk?.frameId || 0) === Number(frameId || 0) &&
+      /\bactive\s+problems\b/.test(activeProblemsNormalized(chunk?.heading)))
+    .map(chunk => [
+      Number(chunk?.frameId || 0),
+      String(chunk?.chunkId || ""),
+      activeProblemsNormalized(chunk?.text)
+    ]);
+}
+
+function activeProblemsSignature(snapshot, frameId, panelScope, paginators) {
+  const paginationElements = new Set(paginators.map(candidate => candidate.element));
+  const chunks = activeProblemsChunks(snapshot, frameId);
+  const rowControls = (snapshot?.elements || [])
+    .filter(element => Number(element?.frameId || 0) === Number(frameId || 0) &&
+      activeProblemsElementBelongsToPanel(element, panelScope) && !paginationElements.has(element))
+    .map(element => [
+      activeProblemsNormalized(element?.role),
+      activeProblemsNormalized(element?.tag),
+      activeProblemsNormalized(element?.type),
+      activeProblemsSemanticValues(element),
+      Boolean(element?.disabled)
+    ]);
+  const controls = paginators.map(({ element, values }) => [
+    Number(element?.frameId || 0),
+    values.filter(value => value === ACTIVE_PROBLEMS_NEXT_LABEL || value === ACTIVE_PROBLEMS_PREVIOUS_LABEL),
+    Boolean(element?.disabled)
+  ]);
+  return workflowRegionHash({
+    title: activeProblemsNormalized(snapshot?.title),
+    chunks,
+    rowControls,
+    controls
+  });
+}
+
+function activeProblemsVisitedSignatures(record) {
+  const currentRecord = workflowCurrentRecord();
+  return [record, currentRecord]
+    .flatMap(candidate => candidate?.goalState?.goals || [])
+    .filter(goal => goal?.id === "comorbidities.active_problems")
+    .flatMap(goal => goal?.exploration?.activeProblems?.visitedSignatures || [])
+    .map(signature => String(signature || ""))
+    .filter(Boolean);
 }
 
 function workflowListRegions(current = [], prefix) {
@@ -1853,6 +1986,11 @@ function workflowPostconditionMessage(reasonCode) {
     trakcare_top_episode_epr_disabled: "Workflow paused: EPR in the opened top episode menu was disabled.",
     trakcare_top_episode_epr_unscoped: "Workflow paused: EPR could not be associated uniquely with the top episode menu.",
     trakcare_active_problems_not_opened: "Workflow paused: selecting EPR did not open Active Problems.",
+    trakcare_operative_forms_not_observed: "Workflow paused: Operative Forms was not uniquely observed after Operations expanded.",
+    trakcare_active_problems_not_observed: "Workflow paused: Active Problems could not be observed in the planned frame.",
+    trakcare_active_problems_paginator_unscoped: "Workflow paused: Active Problems pagination could not be uniquely scoped to the planned frame.",
+    trakcare_active_problems_page_unchanged: "Workflow paused: Active Problems did not advance to a different page.",
+    trakcare_active_problems_pagination_cycle: "Workflow paused: Active Problems pagination returned to an already observed page.",
     workflow_restart_required: "Workflow restart required: this run uses an older navigation contract.",
     trakcare_urn_value_not_applied: "Workflow paused: URN value did not apply after three verified attempts.",
     trakcare_patient_list_not_opened: "Workflow paused: Find did not open Patient List after three verified attempts.",
@@ -1880,6 +2018,11 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "trakcare_top_episode_epr_disabled",
     "trakcare_top_episode_epr_unscoped",
     "trakcare_active_problems_not_opened",
+    "trakcare_operative_forms_not_observed",
+    "trakcare_active_problems_not_observed",
+    "trakcare_active_problems_paginator_unscoped",
+    "trakcare_active_problems_page_unchanged",
+    "trakcare_active_problems_pagination_cycle",
     "workflow_restart_required"
   ].includes(outcome?.reasonCode || step?.reasonCode);
   return [
@@ -1928,10 +2071,19 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
       ? { ok: false, reasonCode: "trakcare_top_episode_epr_disabled" }
       : { ok: true, reasonCode: "" };
   }
+  if (postcondition.kind === "trakcare_operative_forms_control_observed") {
+    const controls = exactOperativeFormsControls(snapshot);
+    const observed = controls.length === 1 &&
+      Number(controls[0]?.frameId || 0) === Number(postcondition.frameId || 0);
+    return observed
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "trakcare_operative_forms_not_observed" };
+  }
   if (postcondition.kind === "page_matches_contract") {
     const expectedTitle = {
       patient_list: "patient list",
-      active_problems: "active problems"
+      active_problems: "active problems",
+      operative_forms: "operative forms"
     }[postcondition.contractId];
     const matched = expectedTitle && [
       snapshot?.title,
@@ -1945,6 +2097,32 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
     return matched
       ? { ok: true, reasonCode: "" }
       : { ok: false, reasonCode: failureReasonCode };
+  }
+  if (postcondition.kind === "active_problems_page_advanced") {
+    const expectedFrameId = Number(postcondition.frameId || 0);
+    if (!activeProblemsHeadingObserved(snapshot) || !activeProblemsFrameObserved(snapshot, expectedFrameId)) {
+      return { ok: false, reasonCode: "trakcare_active_problems_not_observed" };
+    }
+    const paginators = activeProblemsPaginators(snapshot);
+    const nextPaginators = paginators.filter(candidate =>
+      candidate.values.includes(ACTIVE_PROBLEMS_NEXT_LABEL));
+    const previousPaginators = paginators.filter(candidate =>
+      candidate.values.includes(ACTIVE_PROBLEMS_PREVIOUS_LABEL));
+    const paginatorFrames = [...new Set(paginators.map(candidate => Number(candidate.element?.frameId || 0)))];
+    const panelScopes = [...new Set(paginators.map(candidate => activeProblemsPanelScope(candidate.element)))];
+    if (!paginators.length || nextPaginators.length > 1 || previousPaginators.length > 1 || paginatorFrames.length > 1 ||
+        panelScopes.length !== 1 || !panelScopes[0] ||
+        (paginatorFrames.length === 1 && paginatorFrames[0] !== expectedFrameId)) {
+      return { ok: false, reasonCode: "trakcare_active_problems_paginator_unscoped" };
+    }
+    const signature = activeProblemsSignature(snapshot, expectedFrameId, panelScopes[0], paginators);
+    if (signature === String(postcondition.previousSignature || "")) {
+      return { ok: false, reasonCode: "trakcare_active_problems_page_unchanged" };
+    }
+    if (activeProblemsVisitedSignatures(record).includes(signature)) {
+      return { ok: false, reasonCode: "trakcare_active_problems_pagination_cycle" };
+    }
+    return { ok: true, reasonCode: "" };
   }
   if (postcondition.kind === "scroll_position_changed") {
     const expectedShadowPath = Array.isArray(postcondition.shadowPath) ? postcondition.shadowPath : [];
@@ -2398,7 +2576,12 @@ async function runWorkflowLoop() {
     "trakcare_top_episode_epr_not_observed",
     "trakcare_top_episode_epr_disabled",
     "trakcare_top_episode_epr_unscoped",
-    "trakcare_active_problems_not_opened"
+    "trakcare_active_problems_not_opened",
+    "trakcare_operative_forms_not_observed",
+    "trakcare_active_problems_not_observed",
+    "trakcare_active_problems_paginator_unscoped",
+    "trakcare_active_problems_page_unchanged",
+    "trakcare_active_problems_pagination_cycle"
   ]);
   let lastRecord = null;
   let lastStep = null;
@@ -2516,7 +2699,8 @@ async function runWorkflowLoop() {
           try { const written = await writeWorkbookRecord(record); setWorkbookState(written?.status === "sync_pending" ? "Sync pending" : "Written", written?.status === "sync_pending" ? "offline" : "success"); }
           catch (error) { renderWorkbookPreview({ status: error.code === "WORKBOOK_LOCKED" ? "locked" : error.code === "ROW_CONFLICT" ? "conflict" : "recovery_required", message: error.message, warnings: [error.message] }); setWorkflowStatus(`Workbook write paused: ${error.message}`, "danger"); return; }
         }
-        setWorkflowStatus(step.validation?.reviewReady ? "Patient is ready for review." : "Patient requires review: validation has blocking errors.", step.validation?.reviewReady ? "success" : "danger");
+        const reviewStatus = workflowReviewStatusMessage(step.validation);
+        setWorkflowStatus(reviewStatus.text, reviewStatus.tone);
         return;
       }
 
@@ -3746,7 +3930,7 @@ async function loadResumableWorkflowRun() {
     if (!candidate) return;
     workflowRun = await getJson(`${API_BASE}/workflow-runs/${encodeURIComponent(candidate.id)}`);
     if ((workflowRun.records || []).some(record =>
-      record?.goalState && Number(record.goalState.version) !== 3
+      record?.goalState && Number(record.goalState.version) !== 4
     )) {
       workflowRun = { ...workflowRun, status: "restart_required" };
     }

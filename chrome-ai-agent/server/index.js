@@ -27,6 +27,8 @@ import {
   reconcileContractGoalEvidence,
   planContractExploration,
   recordContractFieldEvidence,
+  recordActiveProblemsPageObserved,
+  activeProblemsTraversalComplete,
   fieldContractsForGoal,
   completeContractGoal,
   planWorkflowPostcondition,
@@ -1626,6 +1628,10 @@ function applyWorkflowFieldUpdates(record, fields, allowedFieldIds = Object.keys
   return updates;
 }
 
+function filterActiveProblemsFieldUpdates(fields, { allowUnresolved = false } = {}) {
+  return (fields || []).filter(field => allowUnresolved || field?.status !== "unresolved");
+}
+
 function advanceTerminalContractGoals(record) {
   let goal = currentContractGoal(record);
   if (goal?.id === "validation.apply_rules") {
@@ -2097,7 +2103,7 @@ app.post("/workflow-runs", async (req, res) => {
         cloudConsentKey: consent.key,
         cloudConsentSaved: consent.saved,
         dataClassification: profile.dataClassification,
-        workflowEngine: "contract-v3",
+        workflowEngine: "contract-v4",
         ...workbookMeta
       }
     });
@@ -2296,6 +2302,17 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     })) {
       activeGoal = currentContractGoal(record);
     }
+    const traversal = adapter.goalTraversal(profile, record, page);
+    const traversalDecision = traversal && ["action", "blocked"].includes(traversal.kind)
+      ? { ...traversal, goal: activeGoal?.id || "", planningMode: "deterministic" }
+      : null;
+    const confinedActiveProblemsGoal = activeGoal?.id === "comorbidities.active_problems";
+    if (confinedActiveProblemsGoal && requestedVisualContext) {
+      const error = new Error("Active Problems traversal requires DOM observation context.");
+      error.code = "ACTIVE_PROBLEMS_DOM_CONTEXT_REQUIRED";
+      error.statusCode = 409;
+      throw error;
+    }
     if (["validation.apply_rules", "review.prepare"].includes(activeGoal?.id)) {
       const terminal = advanceTerminalContractGoals(record);
       applyFirstRecordCheckpoint(run, record, terminal.validation.reviewReady, nowIso());
@@ -2332,13 +2349,14 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       });
       return;
     }
-    const useDeterministicDecision = deterministicDecision &&
-      (!requestedVisualContext || deterministicDecision.allowVisualFallback === false);
+    const plannedDeterministicDecision = traversalDecision || deterministicDecision;
+    const useDeterministicDecision = plannedDeterministicDecision &&
+      (!requestedVisualContext || plannedDeterministicDecision.allowVisualFallback === false);
     if (useDeterministicDecision) {
-      const proposedAction = deterministicDecision.action || null;
+      const proposedAction = plannedDeterministicDecision.action || null;
       const actionValidation = validateWorkflowAction(proposedAction, page, null, {
         profile,
-        goalId: deterministicDecision.goal,
+        goalId: plannedDeterministicDecision.goal,
         providerPlanned: false
       });
       const adapterBlockedActions = actionValidation.validActions.filter(action => !adapter.actionAllowed(profile, action));
@@ -2346,8 +2364,8 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       const allowedAction = adapterAllowedActions[0] || null;
       const validation = assessUrolithiasisReview(record);
       saveRecordAudit(record, "deterministic_workflow_step", {
-        goal: deterministicDecision.goal,
-        reasonCode: deterministicDecision.reasonCode
+        goal: plannedDeterministicDecision.goal,
+        reasonCode: plannedDeterministicDecision.reasonCode
       });
       const saved = await workflowStore.save(run);
       workflowDiagnostics.record(run.id, {
@@ -2357,8 +2375,8 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         phase: record.phase,
         recordOrdinal: record.queueIndex,
         actionType: allowedAction?.type || "",
-        planningMode: deterministicDecision.planningMode,
-        reasonCode: deterministicDecision.reasonCode,
+        planningMode: plannedDeterministicDecision.planningMode,
+        reasonCode: plannedDeterministicDecision.reasonCode,
         discoveredFrameCount: page.discoveredFrameCount,
         accessibleFrameCount: page.accessibleFrames?.length,
         observedElementCount: page.elements?.length,
@@ -2368,9 +2386,9 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         visualFallback: false
       });
       res.json({
-        reply: deterministicDecision.kind === "blocked"
-          ? "Deterministic Patient Search navigation is blocked."
-          : "Deterministic Patient Search action is ready.",
+        reply: plannedDeterministicDecision.kind === "blocked"
+          ? "Deterministic workflow navigation is blocked."
+          : "Deterministic workflow action is ready.",
         done: false,
         phase: record.phase,
         action: allowedAction,
@@ -2380,13 +2398,15 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         ],
         fieldsUpdated: [],
         warnings: [],
-        planningMode: deterministicDecision.planningMode,
-        goal: deterministicDecision.goal,
+        planningMode: plannedDeterministicDecision.planningMode,
+        goal: plannedDeterministicDecision.goal,
         pageState,
-        reasonCode: deterministicDecision.reasonCode,
-        postcondition: allowedAction ? deterministicDecision.postcondition : null,
-        completesGoal: Boolean(allowedAction && deterministicDecision.postcondition),
-        allowVisualFallback: Boolean(deterministicDecision.allowVisualFallback),
+        reasonCode: plannedDeterministicDecision.reasonCode,
+        postcondition: allowedAction ? plannedDeterministicDecision.postcondition : null,
+        completesGoal: plannedDeterministicDecision.completesGoal === false
+          ? false
+          : Boolean(!traversalDecision && allowedAction && plannedDeterministicDecision.postcondition),
+        allowVisualFallback: Boolean(plannedDeterministicDecision.allowVisualFallback),
         correlationId: requestCorrelationId,
         contextCursor: resolvedContext.cursor,
         regionHashCount: resolvedContext.regionHashCount,
@@ -2445,21 +2465,33 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     const parsed = providerResult.output && typeof providerResult.output === "object" ? providerResult.output : extractJson(providerResult.raw);
     if (!parsed) throw new Error("The model did not return a valid workflow response.");
     let proposedAction = assertSingleWorkflowAction(parsed);
+    const traversalExtraction = traversal?.kind === "observe" || traversal?.kind === "finalize";
+    const providerActionDiscarded = Boolean(confinedActiveProblemsGoal && proposedAction);
+    if (providerActionDiscarded) proposedAction = null;
 
     const phaseFieldIds = adapter.phaseFieldIds(profile, record.phase, Object.keys(UROLITHIASIS_FIELD_SCHEMA));
     const goalFieldIds = activeGoal ? activeGoal.fieldIds : phaseFieldIds;
-    const fieldsUpdated = applyWorkflowFieldUpdates(record, visualContext ? [] : parsed.fields, goalFieldIds);
+    const providerFields = visualContext ? [] : parsed.fields;
+    const allowedProviderFields = confinedActiveProblemsGoal
+      ? filterActiveProblemsFieldUpdates(providerFields, { allowUnresolved: traversal?.kind === "finalize" })
+      : providerFields;
+    const prematureUnresolvedCount = Math.max(0, (providerFields || []).length - allowedProviderFields.length);
+    const fieldsUpdated = applyWorkflowFieldUpdates(record, allowedProviderFields, goalFieldIds);
+    if (traversalExtraction) recordActiveProblemsPageObserved(record, traversal.signature);
     const nextPhase = String(parsed.phase || "");
     const ignoredPhaseTransition = Boolean(nextPhase && nextPhase !== record.phase);
     let completedFieldGoal = false;
-    if (fieldsUpdated.length && activeGoal?.fieldIds?.length) {
-      completedFieldGoal = recordContractFieldEvidence(record, fieldsUpdated, { pageStateId: pageState?.id });
+    if (activeGoal?.fieldIds?.length && (fieldsUpdated.length || traversal?.kind === "finalize")) {
+      completedFieldGoal = recordContractFieldEvidence(record, fieldsUpdated, {
+        pageStateId: pageState?.id,
+        traversalComplete: traversal?.kind === "finalize" && activeProblemsTraversalComplete(record)
+      });
       if (completedFieldGoal) {
         proposedAction = null;
         activeGoal = currentContractGoal(record);
       }
     }
-    const explorationStep = !proposedAction && !fieldsUpdated.length && !parsed.done && !visualContext
+    const explorationStep = !confinedActiveProblemsGoal && !proposedAction && !fieldsUpdated.length && !visualContext
       ? planContractExploration(record, page, { pageStateId: pageState?.id })
       : null;
     if (explorationStep) proposedAction = explorationStep.action;
@@ -2504,7 +2536,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
 
     res.json({
       reply: safeText(parsed.reply, 2000),
-      done: Boolean(parsed.done),
+      done: false,
       phase: record.phase,
       action: selectedAction,
       blockedActions: [
@@ -2515,6 +2547,9 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       warnings: [
         ...(Array.isArray(parsed.warnings) ? parsed.warnings.map(warning => safeText(warning, 500)) : []),
         ...(ignoredPhaseTransition ? ["The provider-suggested phase was ignored; the persisted contract goal controls phase progression."] : []),
+        ...(parsed.done ? ["Provider completion was ignored; terminal contract goals control workflow completion."] : []),
+        ...(providerActionDiscarded ? ["A provider-proposed action was discarded during Active Problems traversal."] : []),
+        ...(prematureUnresolvedCount ? [`${prematureUnresolvedCount} unresolved field update(s) were deferred until Active Problems traversal completes.`] : []),
         ...(completedFieldGoal ? ["The completed goal's proposed action was discarded; the next goal will be planned from a fresh observation."] : []),
         ...(providerResult.warnings || []),
         ...((actionValidation.blockedActions.length + adapterBlockedActions.length) ? [`${actionValidation.blockedActions.length + adapterBlockedActions.length} action(s) were blocked.`] : [])
@@ -2524,9 +2559,11 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       pageState,
       reasonCode: explorationStep?.reasonCode || "",
       postcondition: plannedPostcondition,
-      completesGoal: plannedPostcondition?.kind === "page_matches_any_contract" ||
-        plannedPostcondition?.completesGoal === true,
-      allowVisualFallback: explorationStep ? false : true,
+      completesGoal: activeGoal?.id !== "comorbidities.anaesthesia_comments" && (
+        plannedPostcondition?.kind === "page_matches_any_contract" ||
+        plannedPostcondition?.completesGoal === true
+      ),
+      allowVisualFallback: confinedActiveProblemsGoal || explorationStep ? false : true,
       correlationId: requestCorrelationId,
       contextCursor: resolvedContext.cursor,
       regionHashCount: resolvedContext.regionHashCount,

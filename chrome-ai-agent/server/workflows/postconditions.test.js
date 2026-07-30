@@ -89,3 +89,39 @@ test("provider typing and ordinary clicks require observable effects", () => {
     kind: "semantic_urn_value_applied"
   });
 });
+
+test("Operations expansion requires the exact Operative Forms control in the same frame", () => {
+  const postcondition = planWorkflowPostcondition({
+    type: "click",
+    selector: "#generated-operations-842",
+    frameId: 4,
+    description: "Expand the exact observed Operations menu"
+  }, page, {
+    id: "comorbidities.anaesthesia_comments",
+    exploration: { operativeForms: { operationsExpanded: false } }
+  });
+
+  assert.deepEqual(postcondition, {
+    kind: "trakcare_operative_forms_control_observed",
+    frameId: 4
+  });
+});
+
+test("Operative Forms navigation requires its page contract with a specific failure reason", () => {
+  const postcondition = planWorkflowPostcondition({
+    type: "click",
+    selector: "#generated-operative-101",
+    frameId: 4,
+    description: "Open the exact observed Operative Forms control from Operations"
+  }, page, {
+    id: "comorbidities.anaesthesia_comments",
+    exploration: { operativeForms: { operationsExpanded: true } }
+  });
+
+  assert.deepEqual(postcondition, {
+    kind: "page_matches_any_contract",
+    contractIds: ["operative_forms"],
+    titleTerms: [["Operative Forms"]],
+    failureReasonCode: "trakcare_operative_forms_not_observed"
+  });
+});

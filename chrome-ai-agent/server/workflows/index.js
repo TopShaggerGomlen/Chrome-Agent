@@ -5,6 +5,7 @@ export * from "./urolithiasis.js";
 export * from "./exporters.js";
 export * from "./goal-engine.js";
 export * from "./exploration.js";
+export * from "./active-problems.js";
 export * from "./playbook-contract.js";
 export * from "./postconditions.js";
 export * from "./visual-action-policy.js";

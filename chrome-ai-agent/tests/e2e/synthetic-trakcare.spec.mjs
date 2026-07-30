@@ -156,6 +156,21 @@ test("synthetic TrakCare path opens EPR only from the top Episode List row and s
   expect(labs.page.target.url).toContain("section=laboratory");
 });
 
+test("synthetic Active Problems final page has no exact Next control", async ({ extensionContext }) => {
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/chartbook?section=problems&urn=SYN-1001&activeProblemsPage=2`);
+  await target.bringToFront();
+
+  const observed = await observeActivePage(panel, "synthetic-active-problems-final-page");
+  const labels = observed.page.elements.flatMap(element => [element.ariaLabel, element.text]
+    .filter(Boolean)
+    .map(value => String(value).trim().toLowerCase()));
+  expect(labels).toContain("active problems previous page");
+  expect(labels).not.toContain("active problems next page");
+  expect(labels).toContain("patient history next page");
+});
+
 test("synthetic operation form exposes non-sensitive zero/range values while workflow write controls remain blocked", async ({ extensionContext }) => {
   const target = await extensionContext.newPage();
   const panel = await openSidePanelPage(extensionContext);

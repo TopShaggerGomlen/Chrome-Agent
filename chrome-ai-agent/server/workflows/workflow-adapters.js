@@ -5,6 +5,7 @@ import {
   planTrakCareNavigation,
   trakCarePhaseInstruction
 } from "./trakcare-adapter.js";
+import { planActiveProblemsTraversal } from "./active-problems.js";
 
 function phaseFieldIds(profile, phase, allFieldIds) {
   if (phase === "validation" || !profile.phaseFields) return [...allFieldIds];
@@ -29,6 +30,9 @@ const GENERIC_ADAPTER = {
   deterministicNavigation() {
     return null;
   },
+  goalTraversal() {
+    return null;
+  },
   classifyPage() {
     return null;
   },
@@ -45,6 +49,9 @@ const TRAKCARE_ADAPTER = {
   id: "trakcare-chartbook",
   deterministicNavigation(_profile, record, page) {
     return planTrakCareNavigation({ record, page });
+  },
+  goalTraversal(_profile, record, page) {
+    return planActiveProblemsTraversal(record, page);
   },
   classifyPage(_profile, page) {
     return classifyTrakCarePage(page);

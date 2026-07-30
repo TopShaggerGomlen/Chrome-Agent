@@ -75,3 +75,41 @@ test("chartbook top-row navigation rejects unbound visual coordinates", () => {
     goalId: "chartbook.open_epr"
   }).reasons.length);
 });
+
+test("Anaesthesia Comments Operations expansion rejects visual coordinates", () => {
+  const result = validateVisualWorkflowAction({
+    type: "visualClick",
+    description: "Operations Has Data. Press Enter to Expand Sub Menus",
+    x: 320,
+    y: 240,
+    coordinateSpace: "document-css-px",
+    captureId: "capture-1"
+  }, visualContext, {
+    profile: { adapterId: "trakcare-chartbook" },
+    phase: "comorbidities",
+    provider: "openai_signin_codex",
+    goalId: "comorbidities.anaesthesia_comments",
+    exploration: { operativeForms: { operationsExpanded: false } }
+  });
+
+  assert.ok(result.reasons.some(reason => /disabled/i.test(reason)));
+});
+
+test("Anaesthesia Comments Operative Forms selection rejects visual coordinates", () => {
+  const result = validateVisualWorkflowAction({
+    type: "visualClick",
+    description: "Operative Forms Has Data Loading",
+    x: 320,
+    y: 280,
+    coordinateSpace: "document-css-px",
+    captureId: "capture-1"
+  }, visualContext, {
+    profile: { adapterId: "trakcare-chartbook" },
+    phase: "comorbidities",
+    provider: "openai_signin_codex",
+    goalId: "comorbidities.anaesthesia_comments",
+    exploration: { operativeForms: { operationsExpanded: true } }
+  });
+
+  assert.ok(result.reasons.some(reason => /disabled/i.test(reason)));
+});

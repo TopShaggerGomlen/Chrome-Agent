@@ -150,3 +150,31 @@ test("diagnostics keep only allowlisted non-PHI fields", () => {
   assert.equal(registry.events("run_test")[0].reasonCode, "trakcare_urn_empty");
   assert.equal(JSON.stringify(summary).includes("123456"), false);
 });
+
+test("diagnostics retain Active Problems pagination pause reasons", () => {
+  for (const reasonCode of [
+    "trakcare_active_problems_not_observed",
+    "trakcare_active_problems_paginator_unscoped",
+    "trakcare_active_problems_page_unchanged",
+    "trakcare_active_problems_pagination_cycle"
+  ]) {
+    assert.equal(sanitizeDiagnosticEvent({ reasonCode }).reasonCode, reasonCode);
+  }
+});
+
+test("diagnostics retain identifier-free Operations and Operative Forms reasons", () => {
+  for (const reasonCode of [
+    "trakcare_operations_menu_observed",
+    "trakcare_operations_menu_not_observed",
+    "trakcare_operative_forms_observed",
+    "trakcare_operative_forms_not_observed"
+  ]) {
+    const sanitized = sanitizeDiagnosticEvent({
+      reasonCode,
+      selector: "#patient-123456",
+      url: "https://hospital.invalid/patient/123456"
+    });
+    assert.equal(sanitized.reasonCode, reasonCode);
+    assert.equal(JSON.stringify(sanitized).includes("123456"), false);
+  }
+});

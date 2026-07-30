@@ -80,19 +80,21 @@ test("one explicit approval runs a true multi-action batch", async ({ extensionC
   await expect(panel.locator("#agentStateTitle")).toHaveText("Completed");
 });
 
-test("a stopped workflow run is restored after the side panel reloads", async ({ extensionContext }) => {
+test("a contract-v4 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "restore-stopped" });
   const panel = await openSidePanelPage(extensionContext);
   await expect(panel.locator("#workflowStatus")).toContainText("Restored local workflow run run-redacted-001");
   await expect(panel.locator("#workflowSummary")).toContainText("Status: stopped");
   await expect(panel.locator("#workflowContinueBtn")).toHaveText("Resume Run");
+  await expect(panel.locator("#workflowContinueBtn")).toHaveJSProperty("disabled", false);
+  await expect(panel.locator("#workflowContinueBtn")).toBeEnabled();
 
   await panel.reload();
   await expect(panel.locator("#workflowStatus")).toContainText("Restored local workflow run run-redacted-001");
   await expect(panel.locator("#workflowSummary")).toContainText("Current: record-redacted-001 (laboratory)");
 });
 
-test("a restart-required workflow cannot be resumed and offers a fresh start", async ({ extensionContext }) => {
+test("a contract-v3 workflow is restart-required, cannot be resumed, and offers a fresh start", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "restart-required" });
   const panel = await openSidePanelPage(extensionContext);
 
@@ -100,6 +102,23 @@ test("a restart-required workflow cannot be resumed and offers a fresh start", a
   await expect(panel.locator("#workflowContinueBtn")).toBeHidden();
   await expect(panel.locator("#workflowStartBtn")).toBeEnabled();
   await expect(panel.locator("#workflowDeleteBtn")).toBeEnabled();
+});
+
+test("review message distinguishes missing fields, review items, rules, and ready records", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const messages = await panel.evaluate(() => [
+    window.workflowReviewStatusMessage({ reviewReady: false, missing: ["AA", "AB"], unresolved: [], blockingErrors: [] }),
+    window.workflowReviewStatusMessage({ reviewReady: false, missing: [], unresolved: [], blockingErrors: [{ fieldId: "W", message: "Rule failed." }] }),
+    window.workflowReviewStatusMessage({ reviewReady: true, missing: [], unresolved: ["W"], blockingErrors: [] }),
+    window.workflowReviewStatusMessage({ reviewReady: true, missing: [], unresolved: [], blockingErrors: [] })
+  ]);
+
+  expect(messages).toEqual([
+    { text: "Workflow incomplete: 2 fields have not been collected.", tone: "danger" },
+    { text: "Patient requires review: 1 validation rule failed.", tone: "danger" },
+    { text: "Patient is ready for review with 1 unresolved field.", tone: "warning" },
+    { text: "Patient is ready for review.", tone: "success" }
+  ]);
 });
 
 test("a restored stopped workflow actually resumes after reload", async ({ extensionContext }) => {
@@ -356,6 +375,84 @@ test("Workflow Mode pauses without trying another episode when the top-row menu 
   expect(state.workflowGoalOutcomeCalls).toBe(1);
 });
 
+test("Workflow Mode traverses both Active Problems pages before routing to Operative Forms", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "active-problems-traversal" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/chartbook?section=problems&urn=SYN-1001`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await target.waitForURL(/section=operative-forms/, { timeout: 30000 });
+  await expect(target.locator("h2")).toHaveText("Operative Forms");
+  await expect(panel.locator("#workflowStatus")).toContainText("ready for review", { timeout: 30000 });
+
+  const counts = await target.evaluate(() => ({
+    activeProblemsNextClicks: sessionStorage.getItem("activeProblemsNextClicks"),
+    patientHistoryNextClicks: sessionStorage.getItem("patientHistoryNextClicks"),
+    clinicalAssessmentClicks: sessionStorage.getItem("clinicalAssessmentClicks"),
+    operativeFormsClicks: sessionStorage.getItem("operativeFormsClicks")
+  }));
+  expect(counts.activeProblemsNextClicks).toBe("1");
+  expect(counts.patientHistoryNextClicks).toBe("0");
+  expect(counts.clinicalAssessmentClicks).toBe("0");
+  expect(counts.operativeFormsClicks).toBe("1");
+
+  const state = await readTestBackendState();
+  expect(state.activeProblemsEvidence).toEqual(["Diabetes mellitus", "Ischemic heart disease", "Hypertension"]);
+  expect(state.activeProblemsEvidencePersistedBeforeNext).toBe(true);
+  expect(state.activeProblemsFinalPageObserved).toBe(true);
+  expect(state.activeProblemsFinalPageHadExactNext).toBe(false);
+  expect(state.providerDoneIgnoredOnActiveProblemsPageOne).toBe(true);
+});
+
+for (const { scenario, variant, diagnostic, nextClicks } of [
+  {
+    scenario: "active-problems-unchanged",
+    variant: "unchanged",
+    diagnostic: "Active Problems did not advance to a different page",
+    nextClicks: "2"
+  },
+  {
+    scenario: "active-problems-duplicate-next",
+    variant: "duplicate-next",
+    diagnostic: "Active Problems pagination could not be uniquely scoped",
+    nextClicks: "0"
+  },
+  {
+    scenario: "active-problems-operations-missing",
+    variant: "operations-missing",
+    diagnostic: "Operative Forms was not uniquely observed after Operations expanded",
+    nextClicks: "1"
+  }
+]) {
+  test(`Workflow Mode fails closed when Active Problems traversal is unsafe (${scenario})`, async ({ extensionContext }) => {
+    await configureTestBackend({ scenario });
+    const target = await extensionContext.newPage();
+    const panel = await openSidePanelPage(extensionContext);
+    await target.goto(`${fixtureOrigin}/trakcare/chartbook?section=problems&urn=SYN-1001&activeProblemsVariant=${variant}`);
+    await target.bringToFront();
+
+    await panel.evaluate(() => {
+      document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+      document.querySelector("#workflowStartBtn").click();
+    });
+
+    await expect(panel.locator("#workflowStatus")).toContainText(diagnostic, { timeout: 30000 });
+    expect(await target.evaluate(() => sessionStorage.getItem("activeProblemsNextClicks"))).toBe(nextClicks);
+    await target.waitForTimeout(750);
+    expect(await target.evaluate(() => sessionStorage.getItem("activeProblemsNextClicks"))).toBe(nextClicks);
+    expect(await target.evaluate(() => sessionStorage.getItem("patientHistoryNextClicks"))).toBe("0");
+    expect(await target.evaluate(() => sessionStorage.getItem("clinicalAssessmentClicks"))).toBe("0");
+    expect(await target.evaluate(() => sessionStorage.getItem("operativeFormsClicks"))).toBe("0");
+    expect((await readTestBackendState()).workflowGoalOutcomeCalls).toBe(1);
+  });
+}
+
 test("Workflow Mode verifies URN postconditions within the planned shadow root", async ({ extensionContext }) => {
   const panel = await openSidePanelPage(extensionContext);
   const results = await panel.evaluate(() => {
@@ -481,4 +578,256 @@ test("Workflow Mode verifies the EPR menu and Active Problems destination semant
     reasonCode: "trakcare_active_problems_not_opened"
   });
   expect(results.activeProblems.ok).toBe(true);
+});
+
+test("Workflow Mode verifies exact frame-scoped Operative Forms routing postconditions", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const results = await panel.evaluate(() => ({
+    missingOperativeForms: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_operative_forms_control_observed", frameId: 4 },
+      { title: "Patient Summary", elements: [] },
+      {}
+    ),
+    wrongFrameOperativeForms: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_operative_forms_control_observed", frameId: 4 },
+      {
+        title: "Patient Summary",
+        elements: [{
+          frameId: 5,
+          tag: "a",
+          role: "treeitem",
+          ariaLabel: "Operative Forms Has Data Loading",
+          visible: true,
+          enabled: true,
+          disabled: false
+        }]
+      },
+      {}
+    ),
+    duplicateOperativeForms: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_operative_forms_control_observed", frameId: 4 },
+      {
+        title: "Patient Summary",
+        elements: [
+          {
+            frameId: 4,
+            tag: "a",
+            role: "treeitem",
+            ariaLabel: "Operative Forms Has Data Loading",
+            visible: true,
+            enabled: true,
+            disabled: false
+          },
+          {
+            frameId: 9,
+            tag: "a",
+            role: "treeitem",
+            ariaLabel: "Operative Forms Has Data Loading",
+            visible: true,
+            enabled: true,
+            disabled: false
+          }
+        ]
+      },
+      {}
+    ),
+    observedOperativeForms: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_operative_forms_control_observed", frameId: 4 },
+      {
+        title: "Patient Summary",
+        elements: [{
+          frameId: 4,
+          tag: "a",
+          role: "treeitem",
+          ariaLabel: "Operative Forms Has Data Loading",
+          visible: true,
+          enabled: true,
+          disabled: false
+        }]
+      },
+      {}
+    ),
+    wrongOperativeFormsDestination: window.evaluateWorkflowPostcondition(
+      {
+        kind: "page_matches_contract",
+        contractId: "operative_forms",
+        failureReasonCode: "trakcare_operative_forms_not_observed"
+      },
+      { title: "Patient Summary", elements: [] },
+      {}
+    ),
+    operativeFormsDestination: window.evaluateWorkflowPostcondition(
+      {
+        kind: "page_matches_contract",
+        contractId: "operative_forms",
+        failureReasonCode: "trakcare_operative_forms_not_observed"
+      },
+      { title: "Operative Forms", elements: [] },
+      {}
+    )
+  }));
+
+  expect(results.missingOperativeForms).toEqual({
+    ok: false,
+    reasonCode: "trakcare_operative_forms_not_observed"
+  });
+  expect(results.wrongFrameOperativeForms).toEqual({
+    ok: false,
+    reasonCode: "trakcare_operative_forms_not_observed"
+  });
+  expect(results.duplicateOperativeForms).toEqual({
+    ok: false,
+    reasonCode: "trakcare_operative_forms_not_observed"
+  });
+  expect(results.observedOperativeForms).toEqual({ ok: true, reasonCode: "" });
+  expect(results.wrongOperativeFormsDestination).toEqual({
+    ok: false,
+    reasonCode: "trakcare_operative_forms_not_observed"
+  });
+  expect(results.operativeFormsDestination).toEqual({ ok: true, reasonCode: "" });
+});
+
+test("Active Problems page advancement requires a scoped structural change", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const results = await panel.evaluate(() => {
+    const postcondition = {
+      kind: "active_problems_page_advanced",
+      previousSignature: "79165b13",
+      frameId: 4
+    };
+    const pageOne = {
+      title: "Active Problems",
+      text: "Active Problems",
+      frames: [{ frameId: 4 }],
+      chunks: [{ frameId: 4, chunkId: "active-problems", heading: "Active Problems", text: "Diabetes mellitus" }],
+      elements: [
+        {
+          frameId: 4,
+          tag: "button",
+          role: "button",
+          ariaLabel: "active problems previous page",
+          selector: "#PAProblem_List_0-misc-prevPage",
+          disabled: true
+        },
+        {
+          frameId: 4,
+          tag: "button",
+          role: "button",
+          ariaLabel: "active problems next page",
+          selector: "#PAProblem_List_0-misc-nextPage",
+          disabled: false
+        }
+      ]
+    };
+    const pageTwo = {
+      ...pageOne,
+      chunks: [{ frameId: 4, chunkId: "active-problems", heading: "Active Problems", text: "Hypertension" }]
+    };
+    const cycleRecord = {
+      goalState: {
+        goals: [{
+          id: "comorbidities.active_problems",
+          exploration: {
+            activeProblems: {
+              visitedSignatures: ["79165b13", "406c9da9"]
+            }
+          }
+        }]
+      }
+    };
+    return {
+      advanced: window.evaluateWorkflowPostcondition(postcondition, pageTwo, {}),
+      terminalPageAdvanced: window.evaluateWorkflowPostcondition(postcondition, {
+        ...pageTwo,
+        elements: [pageOne.elements[0]]
+      }, {}),
+      otherPanelChanged: window.evaluateWorkflowPostcondition(postcondition, {
+        ...pageOne,
+        text: "Active Problems\nAnother panel refreshed"
+      }, {}),
+      foreignFrameChanged: window.evaluateWorkflowPostcondition(postcondition, {
+        ...pageOne,
+        chunks: [...pageOne.chunks, {
+          frameId: 5,
+          chunkId: "foreign-panel",
+          heading: "Active Problems",
+          text: "Foreign frame refreshed"
+        }]
+      }, {}),
+      sameFramePanelChanged: window.evaluateWorkflowPostcondition(postcondition, {
+        ...pageOne,
+        chunks: [...pageOne.chunks, {
+          frameId: 4,
+          chunkId: "patient-history",
+          heading: "Patient History",
+          text: "Patient History refreshed"
+        }],
+        elements: [...pageOne.elements, {
+          frameId: 4,
+          tag: "button",
+          role: "button",
+          ariaLabel: "patient history next page",
+          selector: "#PAPatMas_ListHistory_0-misc-nextPage",
+          disabled: false
+        }]
+      }, {}),
+      noScopedPaginator: window.evaluateWorkflowPostcondition(postcondition, {
+        ...pageOne,
+        elements: []
+      }, {}),
+      unobserved: window.evaluateWorkflowPostcondition(postcondition, {
+        ...pageOne,
+        title: "Episode List",
+        text: "Episode List"
+      }, {}),
+      unscoped: window.evaluateWorkflowPostcondition(postcondition, {
+        ...pageOne,
+        frames: [{ frameId: 4 }, { frameId: 5 }],
+        elements: [...pageOne.elements, {
+          frameId: 5,
+          tag: "button",
+          role: "button",
+          ariaLabel: "active problems next page",
+          disabled: false
+        }]
+      }, {}),
+      unchanged: window.evaluateWorkflowPostcondition(postcondition, pageOne, {}),
+      cycle: window.evaluateWorkflowPostcondition(postcondition, pageTwo, cycleRecord)
+    };
+  });
+
+  expect(results.advanced).toEqual({ ok: true, reasonCode: "" });
+  expect(results.terminalPageAdvanced).toEqual({ ok: true, reasonCode: "" });
+  expect(results.otherPanelChanged).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_page_unchanged"
+  });
+  expect(results.foreignFrameChanged).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_page_unchanged"
+  });
+  expect(results.sameFramePanelChanged).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_page_unchanged"
+  });
+  expect(results.noScopedPaginator).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_paginator_unscoped"
+  });
+  expect(results.unobserved).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_not_observed"
+  });
+  expect(results.unscoped).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_paginator_unscoped"
+  });
+  expect(results.unchanged).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_page_unchanged"
+  });
+  expect(results.cycle).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_pagination_cycle"
+  });
 });

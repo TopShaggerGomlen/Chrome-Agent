@@ -11,7 +11,7 @@ test("contract goal state starts first and later records at the correct Patient 
   workflows.ensureContractGoalState(first);
   workflows.ensureContractGoalState(later);
 
-  assert.equal(first.goalState.version, 3);
+  assert.equal(first.goalState.version, 4);
   assert.equal(workflows.currentContractGoal(first).id, "patient_search.enter_urn");
   assert.equal(workflows.currentContractGoal(later).id, "patient_search.return_to_search");
   assert.match(workflows.currentContractGoal(later).instruction, /Care Provider Review/i);
@@ -22,11 +22,11 @@ test("contract goal state starts first and later records at the correct Patient 
   assert.ok(!first.goalState.goals.some(goal => goal.id === "chartbook.open_encounter_record"));
 });
 
-test("contract-v2 goal state requires an explicit workflow restart", () => {
+test("contract-v3 goal state requires an explicit workflow restart", () => {
   const record = {
     id: "legacy",
     goalState: {
-      version: 2,
+      version: 3,
       currentGoalId: "chartbook.open_episode",
       goals: [{ id: "chartbook.open_episode", status: "active" }]
     }
@@ -37,7 +37,7 @@ test("contract-v2 goal state requires an explicit workflow restart", () => {
     error => error?.code === "WORKFLOW_RESTART_REQUIRED" &&
       /restart/i.test(error.message)
   );
-  assert.equal(record.goalState.version, 2);
+  assert.equal(record.goalState.version, 3);
 });
 
 test("completing a contract goal advances once and survives rehydration", () => {
@@ -122,7 +122,7 @@ test("deterministic page evidence reconciles only safe Patient Search goals", ()
   assert.equal(workflows.currentContractGoal(later).id, "patient_search.enter_urn");
 });
 
-test("field evidence completes only the active extraction goal", () => {
+test("Active Problems evidence waits for exhausted traversal before completing", () => {
   const record = { id: "fields", queueIndex: 0, phase: "queued" };
   workflows.ensureContractGoalState(record);
   for (const goalId of [
@@ -136,13 +136,42 @@ test("field evidence completes only the active extraction goal", () => {
   }
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.active_problems");
 
-  assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"]), false);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"], { traversalComplete: false }), false);
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.active_problems");
   assert.deepEqual(workflows.currentContractGoal(record).resolvedFieldIds, ["K", "M"]);
 
-  assert.equal(workflows.recordContractFieldEvidence(record, ["N", "V", "W"]), true);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["N", "V", "W"], { traversalComplete: false }), false);
+  assert.equal(workflows.currentContractGoal(record).id, "comorbidities.active_problems");
+  assert.equal(workflows.recordContractFieldEvidence(record, [], { traversalComplete: true }), true);
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
   assert.throws(() => workflows.recordContractFieldEvidence(record, ["AA"]), /not part of active goal/i);
+});
+
+test("verified Operative Forms navigation preserves Anaesthesia Comments until field evidence completes it", () => {
+  const record = { id: "anaesthesia-navigation", queueIndex: 0, phase: "queued" };
+  workflows.ensureContractGoalState(record);
+  while (workflows.currentContractGoal(record)?.id !== "comorbidities.anaesthesia_comments") {
+    workflows.completeContractGoal(record, workflows.currentContractGoal(record).id, { method: "test" });
+  }
+
+  for (const [pageStateId, postcondition] of [
+    ["active_problems", "trakcare_operative_forms_control_observed"],
+    ["operative_forms", "page_matches_contract"]
+  ]) {
+    workflows.recordContractGoalOutcome(record, "comorbidities.anaesthesia_comments", {
+      status: "verified",
+      method: "dom",
+      pageStateId,
+      postcondition
+    });
+    assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
+    assert.equal(workflows.currentContractGoal(record).lastOutcome.status, "verified");
+  }
+
+  assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"]), false);
+  assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
+  assert.equal(workflows.recordContractFieldEvidence(record, ["N"]), true);
+  assert.equal(workflows.currentContractGoal(record).id, "laboratory.a1c");
 });
 
 test("recognized destination pages advance navigation goals without brittle selectors", () => {

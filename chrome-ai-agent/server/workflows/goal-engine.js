@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export const CONTRACT_GOAL_VERSION = 3;
+export const CONTRACT_GOAL_VERSION = 4;
 
 const GOAL_INSTRUCTIONS = Object.freeze({
   "patient_search.return_to_search": "Use the top-left main menu and the semantic Care Provider Review control to return to Patient Episode Search. If the URL changes but the pane is stale, request a same-URL repaint.",
@@ -198,6 +198,17 @@ export function recordContractGoalOutcome(record, goalId, outcome = {}) {
   }
 
   if (outcome.status === "verified") {
+    const preservesActiveGoal =
+      (goal.id === "comorbidities.active_problems" &&
+        postcondition === "active_problems_page_advanced") ||
+      goal.id === "comorbidities.anaesthesia_comments";
+    if (preservesActiveGoal) {
+      if (goal.status !== "active") throw new Error(`Workflow goal is not active: ${goal.id}.`);
+      goal.lastOutcome = { status: outcome.status, method, reasonCode, at: nowIso() };
+      state.updatedAt = goal.lastOutcome.at;
+      record.updatedAt = state.updatedAt;
+      return goal;
+    }
     return completeContractGoal(record, goal.id, {
       method,
       pageStateId,
@@ -281,6 +292,7 @@ export function recordContractFieldEvidence(record, fieldIds = [], completion = 
   goal.resolvedFieldIds = [...new Set([...(goal.resolvedFieldIds || []), ...supplied])]
     .filter(fieldId => allowed.has(fieldId));
   if (!allowed.size || goal.resolvedFieldIds.length < allowed.size) return false;
+  if (goal.id === "comorbidities.active_problems" && completion.traversalComplete !== true) return false;
   completeContractGoal(record, goal.id, {
     method: "field_evidence",
     pageStateId: String(completion.pageStateId || ""),

@@ -249,8 +249,8 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
         queue: "SYN-1001,2026-01-10,deterministic-search"
       })
     }).then(response => response.json());
-    assert.equal(run.metadata.workflowEngine, "contract-v3");
-    assert.equal(run.records[0].goalState.version, 3);
+    assert.equal(run.metadata.workflowEngine, "contract-v4");
+    assert.equal(run.records[0].goalState.version, 4);
     assert.equal(run.records[0].goalState.currentGoalId, "patient_search.enter_urn");
 
     const patientSearchContext = value => ({
@@ -317,6 +317,7 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
       selector: "#PAPerson_Find_0-item-RegistrationNo",
       shadowPath: []
     });
+    assert.equal(step.completesGoal, true);
     assert.equal(fakeOllama.requestCount(), 0);
     assert.equal(JSON.stringify({
       action: step.action,
@@ -471,6 +472,7 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
       kind: "trakcare_epr_menu_observed",
       frameId: 4
     });
+    assert.equal(menuStep.completesGoal, true);
     assert.equal(menuStep.allowVisualFallback, false);
     assert.equal(fakeOllama.requestCount(), 0);
 
@@ -495,6 +497,7 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
     assert.equal(eprStep.goal, "chartbook.open_epr");
     assert.equal(eprStep.action.selector, "#top-epr");
     assert.equal(eprStep.postcondition.contractId, "active_problems");
+    assert.equal(eprStep.completesGoal, true);
     assert.equal(eprStep.allowVisualFallback, false);
     assert.equal(eprStep.run.records[0].goalState.currentGoalId, "chartbook.open_epr");
     assert.equal(fakeOllama.requestCount(), 0);
@@ -504,7 +507,7 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
   }
 });
 
-test("planning a contract-v2 run marks it restart-required without migration", async () => {
+test("planning a contract-v3 run marks it restart-required without migration", async () => {
   const server = await startServer();
   const fakeOllama = await startFakeOllama();
   try {
@@ -540,7 +543,7 @@ test("planning a contract-v2 run marks it restart-required without migration", a
 
     const runPath = path.join(server.workflowRunsDir, `${run.id}.json`);
     const persisted = JSON.parse(await readFile(runPath, "utf8"));
-    persisted.records[0].goalState.version = 2;
+    persisted.records[0].goalState.version = 3;
     persisted.records[0].goalState.currentGoalId = "chartbook.open_episode";
     persisted.records[0].goalState.goals = [{
       id: "chartbook.open_episode",
@@ -571,7 +574,7 @@ test("planning a contract-v2 run marks it restart-required without migration", a
     const body = await response.json();
     assert.equal(body.code, "WORKFLOW_RESTART_REQUIRED");
     assert.equal(body.run.status, "restart_required");
-    assert.equal(body.run.records[0].goalState.version, 2);
+    assert.equal(body.run.records[0].goalState.version, 3);
     assert.equal(fakeOllama.requestCount(), 0);
 
     const reloaded = await fetch(`${server.baseUrl}/workflow-runs/${run.id}`, {
@@ -588,6 +591,357 @@ test("planning a contract-v2 run marks it restart-required without migration", a
     const continueBody = await continueResponse.json();
     assert.equal(continueBody.code, "WORKFLOW_RESTART_REQUIRED");
     assert.equal(continueBody.run.status, "restart_required");
+  } finally {
+    await fakeOllama.close();
+    await server.close();
+  }
+});
+
+test("provider premature completion is advisory until the terminal contract goal", async () => {
+  const server = await startServer();
+  const fakeOllama = await startFakeOllama();
+  try {
+    const pairResponse = await fetch(`${server.baseUrl}/pair`, {
+      method: "POST",
+      headers: { Origin: extensionOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ extensionId, pairingCode: server.pairingCode })
+    });
+    const { backendToken } = await pairResponse.json();
+    const headers = { Origin: extensionOrigin, Authorization: `Bearer ${backendToken}`, "Content-Type": "application/json" };
+    await fetch(`${server.baseUrl}/settings`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "gpt_oss_20b_ollama", baseUrl: fakeOllama.baseUrl, model: "fake-local-model" })
+    });
+    const run = await fetch(`${server.baseUrl}/workflow-runs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ profileId: "urolithiasis-v3", provider: "gpt_oss_20b_ollama", queue: "SYN-1001,2026-01-10,premature-done" })
+    }).then(response => response.json());
+    const initialGoalId = run.records[0].goalState.currentGoalId;
+    fakeOllama.setOutput({ done: true, phase: "comorbidities", action: null, fields: [] });
+
+    const response = await fetch(`${server.baseUrl}/workflow-runs/${run.id}/records/premature-done/plan`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        context: { fullPage: { title: "Record", url: "https://fixture.invalid/record", elements: [], formValues: [], chunks: [] } }
+      })
+    });
+    assert.equal(response.status, 200);
+    const step = await response.json();
+    assert.equal(step.done, false);
+    assert.equal(step.run.status, "active");
+    assert.equal(step.run.records[0].goalState.currentGoalId, initialGoalId);
+    assert.ok(step.warnings.some(warning => /provider completion was ignored/i.test(warning)));
+    assert.doesNotMatch(step.warnings.join(" "), /SYN-1001|premature-done/i);
+
+    const persisted = JSON.parse(await readFile(path.join(server.workflowRunsDir, `${run.id}.json`), "utf8"));
+    assert.equal(persisted.status, "active");
+    assert.equal(persisted.records[0].goalState.currentGoalId, initialGoalId);
+  } finally {
+    await fakeOllama.close();
+    await server.close();
+  }
+});
+
+test("Active Problems extracts before deterministic pagination and completes only after traversal exhaustion", async () => {
+  const server = await startServer();
+  const fakeOllama = await startFakeOllama();
+  try {
+    const pairResponse = await fetch(`${server.baseUrl}/pair`, {
+      method: "POST",
+      headers: { Origin: extensionOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ extensionId, pairingCode: server.pairingCode })
+    });
+    const { backendToken } = await pairResponse.json();
+    const headers = {
+      Origin: extensionOrigin,
+      Authorization: `Bearer ${backendToken}`,
+      "Content-Type": "application/json"
+    };
+    await fetch(`${server.baseUrl}/settings`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "gpt_oss_20b_ollama", baseUrl: fakeOllama.baseUrl, model: "fake-local-model" })
+    });
+    const run = await fetch(`${server.baseUrl}/workflow-runs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ profileId: "urolithiasis-v3", provider: "gpt_oss_20b_ollama", queue: "SYN-2001,2026-01-10,active-problems" })
+    }).then(response => response.json());
+    const runPath = path.join(server.workflowRunsDir, `${run.id}.json`);
+    const persisted = JSON.parse(await readFile(runPath, "utf8"));
+    const record = persisted.records[0];
+    for (const goal of record.goalState.goals) {
+      if (goal.id === "comorbidities.active_problems") break;
+      goal.status = "complete";
+    }
+    const activeGoal = record.goalState.goals.find(goal => goal.id === "comorbidities.active_problems");
+    activeGoal.status = "active";
+    record.goalState.currentGoalId = activeGoal.id;
+    record.phase = "comorbidities";
+    await writeFile(runPath, `${JSON.stringify(persisted, null, 2)}\n`);
+
+    const page = ({ terminal }) => ({
+      fullPage: {
+        title: "Active Problems",
+        url: "https://fixture.invalid/active-problems",
+        chunks: [{ chunkId: terminal ? "final" : "first", text: terminal ? "final page" : "first page" }],
+        formValues: [],
+        elements: [
+          {
+            frameId: 0,
+            selector: "#clinical-assessment",
+            shadowPath: [],
+            tag: "button",
+            role: "button",
+            text: "Clinical Assessment"
+          },
+          ...(terminal ? [{
+            frameId: 0,
+            selector: "#PAProblem_List_0-misc-prevPage",
+            shadowPath: [],
+            tag: "button",
+            role: "button",
+            ariaLabel: "active problems previous page",
+            disabled: true
+          }] : [{
+            frameId: 0,
+            selector: "#PAProblem_List_0-misc-nextPage",
+            shadowPath: [],
+            tag: "button",
+            role: "button",
+            ariaLabel: "active problems next page"
+          }])
+        ]
+      }
+    });
+    const providerAction = {
+      type: "click",
+      selector: "#clinical-assessment",
+      text: "",
+      frameId: 0,
+      shadowPath: []
+    };
+    const found = {
+      fieldId: "K",
+      status: "found",
+      value: "1",
+      source: "Observed source",
+      sourceDate: "",
+      url: "",
+      snippet: "Observed evidence",
+      note: ""
+    };
+    const unresolved = ["M", "N", "V", "W"].map(fieldId => ({
+      fieldId,
+      status: "unresolved",
+      value: "",
+      source: "",
+      sourceDate: "",
+      url: "",
+      snippet: "",
+      note: "Not observed"
+    }));
+    const planUrl = `${server.baseUrl}/workflow-runs/${run.id}/records/active-problems/plan`;
+    const plan = context => fetch(planUrl, { method: "POST", headers, body: JSON.stringify({ context }) })
+      .then(response => response.json());
+
+    const visualAttempt = await fetch(planUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        context: page({ terminal: false }),
+        visualContext: {
+          captureId: "visual-12345678",
+          coordinateSpace: "document-css-px",
+          contentWidth: 100,
+          contentHeight: 100,
+          tiles: [{
+            index: 0,
+            row: 0,
+            column: 0,
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            mediaType: "image/png",
+            dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+          }]
+        }
+      })
+    });
+    assert.equal(visualAttempt.status, 409);
+    assert.equal((await visualAttempt.json()).code, "ACTIVE_PROBLEMS_DOM_CONTEXT_REQUIRED");
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    fakeOllama.setOutput({ reply: "Observed.", done: true, phase: "comorbidities", action: providerAction, fields: [found, ...unresolved], warnings: [] });
+    const first = await plan(page({ terminal: false }));
+    assert.equal(first.action, null);
+    assert.equal(first.done, false);
+    assert.deepEqual(first.fieldsUpdated, ["K"]);
+    assert.equal(first.run.records[0].fields.K.status, "found");
+    assert.equal("M" in first.run.records[0].fields, false);
+    assert.equal(first.run.records[0].goalState.currentGoalId, "comorbidities.active_problems");
+    assert.ok(first.warnings.some(warning => /action.*discarded/i.test(warning)));
+    assert.ok(first.warnings.some(warning => /unresolved/i.test(warning)));
+
+    const next = await plan(page({ terminal: false }));
+    assert.equal(next.action.type, "click");
+    assert.equal(next.action.selector, "#PAProblem_List_0-misc-nextPage");
+    assert.equal(next.planningMode, "deterministic");
+    assert.equal(next.completesGoal, false);
+    assert.doesNotMatch(next.reply, /Patient Search/i);
+    assert.equal(fakeOllama.requestCount(), 1);
+
+    const paginationOutcome = await fetch(
+      `${server.baseUrl}/workflow-runs/${run.id}/records/active-problems/goals/comorbidities.active_problems/outcome`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          status: "verified",
+          method: "dom",
+          pageStateId: "active_problems",
+          postcondition: "active_problems_page_advanced"
+        })
+      }
+    );
+    assert.equal(paginationOutcome.status, 200);
+    const observedPagination = await paginationOutcome.json();
+    assert.equal(observedPagination.run.records[0].goalState.currentGoalId, "comorbidities.active_problems");
+
+    fakeOllama.setOutput({ reply: "Observed.", done: true, phase: "comorbidities", action: providerAction, fields: unresolved, warnings: [] });
+    const finalObserved = await plan(page({ terminal: true }));
+    assert.equal(finalObserved.action, null);
+    assert.deepEqual(finalObserved.fieldsUpdated, []);
+    assert.equal("M" in finalObserved.run.records[0].fields, false);
+
+    const final = await plan(page({ terminal: true }));
+    assert.equal(final.action, null);
+    assert.equal(final.done, false);
+    assert.deepEqual(final.fieldsUpdated, ["M", "N", "V", "W"]);
+    assert.equal(final.run.records[0].goalState.currentGoalId, "comorbidities.anaesthesia_comments");
+    assert.equal(fakeOllama.requestCount(), 3);
+
+    const patientSummary = elements => ({
+      fullPage: {
+        title: "Patient Summary",
+        text: "Patient Summary",
+        url: "https://fixture.invalid/patient-summary",
+        chunks: [],
+        formValues: [],
+        elements
+      }
+    });
+    const patientSummaryControl = (ariaLabel, selector) => ({
+      frameId: 4,
+      selector,
+      shadowPath: [],
+      tag: "a",
+      role: "treeitem",
+      type: "",
+      ariaLabel,
+      visible: true,
+      enabled: true,
+      disabled: false
+    });
+    const operationsControl = patientSummaryControl(
+      "Operations Has Data. Press Enter to Expand Sub Menus",
+      "#generated-operations"
+    );
+    const clinicalAssessmentControl = patientSummaryControl(
+      "Clinical Assessment Has Data. Press Enter to Expand Sub Menus",
+      "#generated-clinical-assessment"
+    );
+    const operativeFormsControl = patientSummaryControl(
+      "Operative Forms Has Data Loading",
+      "#generated-operative-forms"
+    );
+    const outcomeUrl =
+      `${server.baseUrl}/workflow-runs/${run.id}/records/active-problems/goals/comorbidities.anaesthesia_comments/outcome`;
+
+    const operationsStep = await plan(patientSummary([
+      clinicalAssessmentControl,
+      operationsControl
+    ]));
+    assert.equal(operationsStep.reasonCode, "trakcare_operations_menu_observed");
+    assert.equal(operationsStep.action.selector, "#generated-operations");
+    assert.equal(operationsStep.completesGoal, false);
+    assert.equal(operationsStep.allowVisualFallback, false);
+
+    const operationsOutcomeResponse = await fetch(outcomeUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        status: "verified",
+        method: "dom",
+        pageStateId: "active_problems",
+        postcondition: "trakcare_operative_forms_control_observed"
+      })
+    });
+    assert.equal(operationsOutcomeResponse.status, 200);
+    const operationsOutcome = await operationsOutcomeResponse.json();
+    assert.equal(
+      operationsOutcome.run.records[0].goalState.currentGoalId,
+      "comorbidities.anaesthesia_comments"
+    );
+
+    const operativeFormsStep = await plan(patientSummary([
+      clinicalAssessmentControl,
+      operativeFormsControl
+    ]));
+    assert.equal(operativeFormsStep.reasonCode, "trakcare_operative_forms_observed");
+    assert.equal(operativeFormsStep.action.selector, "#generated-operative-forms");
+    assert.equal(operativeFormsStep.postcondition.contractId, "operative_forms");
+    assert.equal(operativeFormsStep.completesGoal, false);
+    assert.equal(operativeFormsStep.allowVisualFallback, false);
+
+    const operativeFormsOutcomeResponse = await fetch(outcomeUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        status: "verified",
+        method: "dom",
+        pageStateId: "operative_forms",
+        postcondition: "page_matches_contract"
+      })
+    });
+    assert.equal(operativeFormsOutcomeResponse.status, 200);
+    const operativeFormsOutcome = await operativeFormsOutcomeResponse.json();
+    const preservedAnaesthesiaGoal = operativeFormsOutcome.run.records[0].goalState.goals
+      .find(goal => goal.id === "comorbidities.anaesthesia_comments");
+    assert.equal(
+      operativeFormsOutcome.run.records[0].goalState.currentGoalId,
+      "comorbidities.anaesthesia_comments"
+    );
+    assert.equal(preservedAnaesthesiaGoal.lastOutcome.status, "verified");
+
+    const anaesthesiaFields = ["K", "M", "N"].map(fieldId => ({
+      ...found,
+      fieldId,
+      value: fieldId === "K" ? "1" : "0"
+    }));
+    fakeOllama.setOutput({
+      reply: "Anaesthesia comments observed.",
+      done: false,
+      phase: "comorbidities",
+      action: null,
+      fields: anaesthesiaFields,
+      warnings: []
+    });
+    const evidenceStep = await plan({
+      fullPage: {
+        title: "Operative Forms",
+        url: "https://fixture.invalid/operative-forms",
+        chunks: [{ chunkId: "anaesthesia", text: "Anaesthesia Clearance comments" }],
+        elements: [],
+        formValues: []
+      }
+    });
+    assert.deepEqual(evidenceStep.fieldsUpdated, ["K", "M", "N"]);
+    assert.equal(evidenceStep.run.records[0].goalState.currentGoalId, "laboratory.a1c");
   } finally {
     await fakeOllama.close();
     await server.close();

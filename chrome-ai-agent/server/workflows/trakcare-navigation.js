@@ -224,6 +224,58 @@ function eprAction(element) {
   };
 }
 
+const OPERATIONS_ACCESSIBLE_NAME = "operations has data. press enter to expand sub menus";
+const OPERATIVE_FORMS_ACCESSIBLE_NAME = "operative forms has data loading";
+
+function patientSummaryObserved(page) {
+  return /\bpatient\s+summary\b/.test(normalized([page?.title, page?.text].join(" ")));
+}
+
+function exactVisibleAccessibleControls(elements, accessibleName) {
+  return (elements || []).filter(element => {
+    const accessibleValues = [
+      element?.ariaLabel,
+      element?.label,
+      element?.text,
+      element?.valueText,
+    ].map(normalized);
+    return element?.visible !== false && element?.enabled !== false && !element?.disabled &&
+      accessibleValues.includes(accessibleName);
+  });
+}
+
+function operativeFormsState(record) {
+  const goal = currentContractGoal(record);
+  if (goal?.id !== "comorbidities.anaesthesia_comments") return null;
+  goal.exploration = goal.exploration && typeof goal.exploration === "object" ? goal.exploration : {};
+  goal.exploration.operativeForms = {
+    operationsExpanded: Boolean(goal.exploration.operativeForms?.operationsExpanded)
+  };
+  return { goal, state: goal.exploration.operativeForms };
+}
+
+function operativeFormsAction(goal, element) {
+  return {
+    kind: "action",
+    planningMode: "deterministic",
+    goal: goal.id,
+    action: collectionAction(
+      "click",
+      element,
+      "",
+      "Open the exact observed Operative Forms control from Operations."
+    ),
+    postcondition: {
+      kind: "page_matches_contract",
+      contractId: "operative_forms",
+      failureReasonCode: "trakcare_operative_forms_not_observed",
+    },
+    reasonCode: "trakcare_operative_forms_observed",
+    completesGoal: false,
+    allowVisualFallback: false,
+  };
+}
+
 function blocked(goal, reasonCode, allowVisualFallback) {
   return {
     kind: "blocked",
@@ -238,6 +290,49 @@ function blocked(goal, reasonCode, allowVisualFallback) {
 
 export function planTrakCareNavigation({ record, page } = {}) {
   const pageStateId = classifyTrakCarePage(page)?.id || "";
+  const operativeForms = operativeFormsState(record);
+  if (operativeForms && patientSummaryObserved(page)) {
+    const { goal, state } = operativeForms;
+    const operativeFormsControls = exactVisibleAccessibleControls(
+      page?.elements,
+      OPERATIVE_FORMS_ACCESSIBLE_NAME
+    );
+    if (operativeFormsControls.length === 1) {
+      return operativeFormsAction(goal, operativeFormsControls[0]);
+    }
+    if (state.operationsExpanded) {
+      return blocked(goal.id, "trakcare_operative_forms_not_observed", false);
+    }
+
+    const operationsControls = exactVisibleAccessibleControls(
+      page?.elements,
+      OPERATIONS_ACCESSIBLE_NAME
+    );
+    if (operationsControls.length !== 1) {
+      return blocked(goal.id, "trakcare_operations_menu_not_observed", false);
+    }
+    state.operationsExpanded = true;
+    const operations = operationsControls[0];
+    return {
+      kind: "action",
+      planningMode: "deterministic",
+      goal: goal.id,
+      action: collectionAction(
+        "click",
+        operations,
+        "",
+        "Expand the exact observed Operations menu."
+      ),
+      postcondition: {
+        kind: "trakcare_operative_forms_control_observed",
+        frameId: Number(operations.frameId || 0),
+      },
+      reasonCode: "trakcare_operations_menu_observed",
+      completesGoal: false,
+      allowVisualFallback: false,
+    };
+  }
+
   if (pageStateId === "episode_list") {
     const goal = currentContractGoal(record);
     if (!["chartbook.open_top_episode_menu", "chartbook.open_epr"].includes(goal?.id)) {

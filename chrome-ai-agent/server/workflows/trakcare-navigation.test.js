@@ -112,6 +112,50 @@ function episodeControl(text, selector, extra = {}) {
   };
 }
 
+const OPERATIONS_ACCESSIBLE_NAME = "Operations Has Data. Press Enter to Expand Sub Menus";
+const OPERATIVE_FORMS_ACCESSIBLE_NAME = "Operative Forms Has Data Loading";
+const CLINICAL_ASSESSMENT_ACCESSIBLE_NAME = "Clinical Assessment Has Data. Press Enter to Expand Sub Menus";
+
+function anaesthesiaCommentsRecord() {
+  const workflowRecord = { id: "anaesthesia-comments", phase: "queued", queueIndex: 0 };
+  workflows.ensureContractGoalState(workflowRecord);
+  while (workflows.currentContractGoal(workflowRecord)?.id !== "comorbidities.anaesthesia_comments") {
+    workflows.completeContractGoal(workflowRecord, workflows.currentContractGoal(workflowRecord).id, {
+      method: "test"
+    });
+  }
+  return workflowRecord;
+}
+
+function patientSummaryPage(elements = []) {
+  return {
+    title: "Patient Summary",
+    text: "Patient Summary",
+    chunks: [],
+    formValues: [],
+    elements
+  };
+}
+
+function patientSummaryControl(ariaLabel, selector, extra = {}) {
+  return {
+    frameId: 0,
+    selector,
+    shadowPath: [],
+    tag: "a",
+    role: "treeitem",
+    type: "",
+    text: "",
+    label: "",
+    name: "",
+    ariaLabel,
+    visible: true,
+    enabled: true,
+    disabled: false,
+    ...extra
+  };
+}
+
 test("empty semantic URN field produces one tokenized type action", () => {
   const decision = navigation.planTrakCareNavigation({
     record,
@@ -228,6 +272,107 @@ test("URN form state is matched within the same shadow root", () => {
   assert.equal(decision.kind, "action");
   assert.equal(decision.action.type, "type");
   assert.deepEqual(decision.action.shadowPath, ["#patient-search-host"]);
+});
+
+test("Anaesthesia Comments first expands the exact Operations control, never Clinical Assessment", () => {
+  const record = anaesthesiaCommentsRecord();
+  const decision = navigation.planTrakCareNavigation({
+    record,
+    page: patientSummaryPage([
+      patientSummaryControl(CLINICAL_ASSESSMENT_ACCESSIBLE_NAME, "#generated-clinical-903"),
+      patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-842"),
+    ])
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.goal, "comorbidities.anaesthesia_comments");
+  assert.equal(decision.action.type, "click");
+  assert.equal(decision.action.selector, "#generated-operations-842");
+  assert.deepEqual(decision.postcondition, {
+    kind: "trakcare_operative_forms_control_observed",
+    frameId: 0
+  });
+  assert.equal(decision.reasonCode, "trakcare_operations_menu_observed");
+  assert.equal(decision.completesGoal, false);
+  assert.equal(decision.allowVisualFallback, false);
+  assert.equal(workflows.currentContractGoal(record).exploration.operativeForms.operationsExpanded, true);
+});
+
+test("Anaesthesia Comments clicks the exact visible Operative Forms control after Operations expands", () => {
+  const record = anaesthesiaCommentsRecord();
+  navigation.planTrakCareNavigation({
+    record,
+    page: patientSummaryPage([
+      patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-842"),
+    ])
+  });
+
+  const decision = navigation.planTrakCareNavigation({
+    record,
+    page: patientSummaryPage([
+      patientSummaryControl(CLINICAL_ASSESSMENT_ACCESSIBLE_NAME, "#generated-clinical-903"),
+      patientSummaryControl(OPERATIVE_FORMS_ACCESSIBLE_NAME, "#generated-operative-101"),
+    ])
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.action.selector, "#generated-operative-101");
+  assert.deepEqual(decision.postcondition, {
+    kind: "page_matches_contract",
+    contractId: "operative_forms",
+    failureReasonCode: "trakcare_operative_forms_not_observed"
+  });
+  assert.equal(decision.reasonCode, "trakcare_operative_forms_observed");
+  assert.equal(decision.completesGoal, false);
+  assert.equal(decision.allowVisualFallback, false);
+});
+
+test("Anaesthesia Comments blocks when the required Operations or Operative Forms control is missing", () => {
+  const operationsMissing = navigation.planTrakCareNavigation({
+    record: anaesthesiaCommentsRecord(),
+    page: patientSummaryPage([
+      patientSummaryControl(CLINICAL_ASSESSMENT_ACCESSIBLE_NAME, "#generated-clinical-903"),
+    ])
+  });
+  assert.equal(operationsMissing.kind, "blocked");
+  assert.equal(operationsMissing.reasonCode, "trakcare_operations_menu_not_observed");
+  assert.equal(operationsMissing.allowVisualFallback, false);
+
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = { operationsExpanded: true };
+  const operativeFormsMissing = navigation.planTrakCareNavigation({
+    record,
+    page: patientSummaryPage([
+      patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-842"),
+    ])
+  });
+  assert.equal(operativeFormsMissing.kind, "blocked");
+  assert.equal(operativeFormsMissing.reasonCode, "trakcare_operative_forms_not_observed");
+  assert.equal(operativeFormsMissing.allowVisualFallback, false);
+});
+
+test("Anaesthesia Comments rejects duplicate and cross-frame Operations or Operative Forms candidates", () => {
+  const duplicateOperations = navigation.planTrakCareNavigation({
+    record: anaesthesiaCommentsRecord(),
+    page: patientSummaryPage([
+      patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-one"),
+      patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-two"),
+    ])
+  });
+  assert.equal(duplicateOperations.kind, "blocked");
+  assert.equal(duplicateOperations.reasonCode, "trakcare_operations_menu_not_observed");
+
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = { operationsExpanded: true };
+  const crossFrameOperativeForms = navigation.planTrakCareNavigation({
+    record,
+    page: patientSummaryPage([
+      patientSummaryControl(OPERATIVE_FORMS_ACCESSIBLE_NAME, "#generated-operative-main", { frameId: 0 }),
+      patientSummaryControl(OPERATIVE_FORMS_ACCESSIBLE_NAME, "#generated-operative-frame", { frameId: 4 }),
+    ])
+  });
+  assert.equal(crossFrameOperativeForms.kind, "blocked");
+  assert.equal(crossFrameOperativeForms.reasonCode, "trakcare_operative_forms_not_observed");
 });
 
 test("Episode List deterministically opens the menu for the smallest visible row number", () => {

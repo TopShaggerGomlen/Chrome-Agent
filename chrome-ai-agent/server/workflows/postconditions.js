@@ -76,6 +76,20 @@ export function planWorkflowPostcondition(action, page, goal) {
       failureReasonCode: "trakcare_active_problems_not_opened"
     };
   }
+  if (clickAction && goal?.id === "comorbidities.anaesthesia_comments") {
+    if (goal?.exploration?.operativeForms?.operationsExpanded) {
+      return {
+        kind: "page_matches_any_contract",
+        contractIds: ["operative_forms"],
+        titleTerms: [titleTermsForContract("operative_forms")],
+        failureReasonCode: "trakcare_operative_forms_not_observed"
+      };
+    }
+    return {
+      kind: "trakcare_operative_forms_control_observed",
+      frameId: Number(action.frameId || 0)
+    };
+  }
   const completionPageStates = Array.isArray(goal?.completionPageStates)
     ? goal.completionPageStates
     : [];
