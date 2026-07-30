@@ -424,6 +424,36 @@ test("Workflow Mode waits for the delayed Operative Forms submenu without clicki
 
   await target.waitForURL(/section=operative-forms/, { timeout: 30000 });
   expect(await target.evaluate(() => sessionStorage.getItem("operationsMenuClicks"))).toBe("1");
+  const state = await readTestBackendState();
+  expect(state.workflowPlanContextModes[2]).toBe("full");
+});
+
+test("Workflow Mode waits ten seconds after EPR and never repeats an expanded Operations click", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const policy = await panel.evaluate(() => {
+    const epr = { kind: "page_matches_contract", contractId: "active_problems" };
+    const operations = { kind: "trakcare_operative_forms_control_observed" };
+    return {
+      eprDelayMs: window.workflowPostActionDelayMs(epr),
+      ordinaryDelayMs: window.workflowPostActionDelayMs({ kind: "observation_changed" }),
+      operationsCdpFallback: window.workflowPostconditionAllowsCdpFallback(operations),
+      operationsTimeoutReason: window.workflowPostconditionTimeoutReason(
+        operations,
+        "trakcare_operative_forms_not_observed"
+      ),
+      forceFullAfterEpr: window.workflowPostconditionRequiresFreshContext(epr),
+      forceFullAfterOperations: window.workflowPostconditionRequiresFreshContext(operations)
+    };
+  });
+
+  expect(policy).toEqual({
+    eprDelayMs: 10000,
+    ordinaryDelayMs: 500,
+    operationsCdpFallback: false,
+    operationsTimeoutReason: "trakcare_operative_forms_submenu_load_timeout",
+    forceFullAfterEpr: true,
+    forceFullAfterOperations: true
+  });
 });
 
 for (const { scenario, variant, diagnostic, nextClicks } of [
@@ -442,7 +472,7 @@ for (const { scenario, variant, diagnostic, nextClicks } of [
   {
     scenario: "active-problems-operations-missing",
     variant: "operations-missing",
-    diagnostic: "Operative Forms was not uniquely observed after Operations expanded",
+    diagnostic: "Operations expanded, but Operative Forms did not finish loading within 10 seconds",
     nextClicks: "1"
   }
 ]) {

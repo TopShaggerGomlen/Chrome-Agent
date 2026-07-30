@@ -65,6 +65,7 @@ const FAILURE_MESSAGES = Object.freeze({
   trakcare_top_episode_epr_disabled: "EPR in the opened top episode menu was disabled.",
   trakcare_top_episode_epr_unscoped: "EPR could not be associated uniquely with the top episode menu.",
   trakcare_active_problems_not_opened: "Selecting EPR did not open Active Problems.",
+  trakcare_operative_forms_submenu_load_timeout: "Operations expanded, but Operative Forms did not finish loading within 10 seconds.",
   workflow_restart_required: "The run uses an older navigation contract and must be restarted.",
   workflow_scroll_position_unchanged: "The selected scroll region did not move.",
   workflow_field_value_unchanged: "Typing did not apply a new value to the intended field.",

@@ -439,6 +439,7 @@ const testState = {
   workflowPlanCompleted: 0,
   workflowVisualPlanCount: 0,
   workflowGoalOutcomeCalls: 0,
+  workflowPlanContextModes: [],
   activeProblemsEvidence: [],
   activeProblemsEvidencePersistedBeforeNext: false,
   activeProblemsFinalPageObserved: false,
@@ -468,6 +469,7 @@ function configureTestState(configuration = {}) {
   testState.workflowPlanCompleted = 0;
   testState.workflowVisualPlanCount = 0;
   testState.workflowGoalOutcomeCalls = 0;
+  testState.workflowPlanContextModes = [];
   testState.activeProblemsEvidence = [];
   testState.activeProblemsEvidencePersistedBeforeNext = false;
   testState.activeProblemsFinalPageObserved = false;
@@ -498,6 +500,7 @@ function publicTestState() {
     workflowPlanCompleted: testState.workflowPlanCompleted,
     workflowVisualPlanCount: testState.workflowVisualPlanCount,
     workflowGoalOutcomeCalls: testState.workflowGoalOutcomeCalls,
+    workflowPlanContextModes: [...testState.workflowPlanContextModes],
     activeProblemsEvidence: [...testState.activeProblemsEvidence],
     activeProblemsEvidencePersistedBeforeNext: testState.activeProblemsEvidencePersistedBeforeNext,
     activeProblemsFinalPageObserved: testState.activeProblemsFinalPageObserved,
@@ -665,6 +668,7 @@ const backendServer = http.createServer(async (req, res) => {
   const planMatch = url.pathname.match(/^\/workflow-runs\/([^/]+)\/records\/([^/]+)\/plan$/);
   if (req.method === "POST" && planMatch && testState.workflowRun?.id === planMatch[1]) {
     const body = await readJsonBody(req);
+    testState.workflowPlanContextModes.push(body?.context?.fullPage ? "full" : "delta");
     const recordId = planMatch[2];
     const plannerRevision = testState.workflowRun.revision;
     testState.workflowPlanStarted += 1;

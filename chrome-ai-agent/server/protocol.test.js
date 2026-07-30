@@ -167,7 +167,8 @@ test("diagnostics retain identifier-free Operations and Operative Forms reasons"
     "trakcare_operations_menu_observed",
     "trakcare_operations_menu_not_observed",
     "trakcare_operative_forms_observed",
-    "trakcare_operative_forms_not_observed"
+    "trakcare_operative_forms_not_observed",
+    "trakcare_operative_forms_submenu_load_timeout"
   ]) {
     const sanitized = sanitizeDiagnosticEvent({
       reasonCode,

@@ -43,6 +43,7 @@ const ALLOWED_REASON_CODES = new Set([
   "trakcare_operations_menu_not_observed",
   "trakcare_operative_forms_observed",
   "trakcare_operative_forms_not_observed",
+  "trakcare_operative_forms_submenu_load_timeout",
   "workflow_restart_required",
   "trakcare_unknown_postcondition",
   "workflow_scroll_position_unchanged",

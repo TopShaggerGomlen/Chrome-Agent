@@ -129,7 +129,7 @@ function anaesthesiaCommentsRecord() {
 
 function patientSummaryPage(elements = []) {
   return {
-    title: "Patient Summary",
+    title: "Active Problems",
     text: "Patient Summary",
     chunks: [],
     formValues: [],
@@ -305,6 +305,23 @@ test("Anaesthesia Comments first expands the exact Operations control, never Cli
   });
   assert.equal(retry.kind, "action");
   assert.equal(retry.action.selector, "#generated-operations-842");
+});
+
+test("Anaesthesia Comments does not route through Operations from Current Operation", () => {
+  const decision = navigation.planTrakCareNavigation({
+    record: anaesthesiaCommentsRecord(),
+    page: {
+      title: "Current Operation",
+      text: "Patient Summary",
+      chunks: [],
+      elements: [
+        patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-842")
+      ],
+      formValues: []
+    }
+  });
+
+  assert.equal(decision, null);
 });
 
 test("Anaesthesia Comments clicks the exact visible Operative Forms control after Operations expands", () => {

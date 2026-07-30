@@ -138,6 +138,7 @@ let workflowAbortController = null;
 let workflowEmrTarget = null;
 let workflowActiveTarget = null;
 let workflowViewerLease = null;
+let workflowForceFullContext = false;
 let workbookStateData = null;
 let workbookPatients = [];
 let workbookPreviewData = null;
@@ -1961,6 +1962,7 @@ function workflowPostconditionMessage(reasonCode) {
     trakcare_top_episode_epr_unscoped: "Workflow paused: EPR could not be associated uniquely with the top episode menu.",
     trakcare_active_problems_not_opened: "Workflow paused: selecting EPR did not open Active Problems.",
     trakcare_operative_forms_not_observed: "Workflow paused: Operative Forms was not uniquely observed after Operations expanded.",
+    trakcare_operative_forms_submenu_load_timeout: "Workflow paused: Operations expanded, but Operative Forms did not finish loading within 10 seconds.",
     trakcare_active_problems_not_observed: "Workflow paused: Active Problems could not be observed in the planned frame.",
     trakcare_active_problems_paginator_unscoped: "Workflow paused: Active Problems pagination could not be uniquely scoped to the planned frame.",
     trakcare_active_problems_page_unchanged: "Workflow paused: Active Problems did not advance to a different page.",
@@ -1993,6 +1995,7 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "trakcare_top_episode_epr_unscoped",
     "trakcare_active_problems_not_opened",
     "trakcare_operative_forms_not_observed",
+    "trakcare_operative_forms_submenu_load_timeout",
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
@@ -2156,6 +2159,29 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
   return { ok: false, reasonCode: "trakcare_unknown_postcondition" };
 }
 
+function workflowPostActionDelayMs(postcondition) {
+  return postcondition?.kind === "page_matches_contract" &&
+    postcondition?.contractId === "active_problems"
+    ? 10000
+    : 500;
+}
+
+function workflowPostconditionAllowsCdpFallback(postcondition) {
+  return postcondition?.kind !== "trakcare_operative_forms_control_observed";
+}
+
+function workflowPostconditionTimeoutReason(postcondition, fallbackReasonCode) {
+  return postcondition?.kind === "trakcare_operative_forms_control_observed"
+    ? "trakcare_operative_forms_submenu_load_timeout"
+    : fallbackReasonCode;
+}
+
+function workflowPostconditionRequiresFreshContext(postcondition) {
+  return postcondition?.kind === "trakcare_operative_forms_control_observed" ||
+    (postcondition?.kind === "page_matches_contract" &&
+      postcondition?.contractId === "active_problems");
+}
+
 async function pollWorkflowPostcondition(postcondition, record, timeoutOverrideMs = 0) {
   if (!postcondition) return { status: "verified", reasonCode: "", snapshot: null };
   const timeoutMs = timeoutOverrideMs || (
@@ -2200,7 +2226,11 @@ async function captureWorkflowVisualContext() {
 
 async function requestWorkflowStep(record, snapshot, visualContext = null) {
   workflowAbortController = new AbortController();
-  let contextRequest = buildWorkflowContextRequest(record, snapshot, Boolean(visualContext));
+  let contextRequest = buildWorkflowContextRequest(
+    record,
+    snapshot,
+    Boolean(visualContext) || workflowForceFullContext
+  );
   let step;
   try {
     step = await postJson(
@@ -2223,6 +2253,7 @@ async function requestWorkflowStep(record, snapshot, visualContext = null) {
     workflowAbortController = null;
   }
   acceptWorkflowContext(contextRequest, step);
+  workflowForceFullContext = false;
   return step;
 }
 
@@ -2397,9 +2428,11 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
       }).catch(() => {});
       return { status: "stopped", reasonCode: "workflow_stopped", snapshot: null };
     }
-    await sleep(500);
+    await sleep(workflowPostActionDelayMs(postcondition));
     if (opensViewer) await resolveWorkflowViewerLease(record);
     const cdpEligible = postcondition && ["click", "type"].includes(bound.type) && planningMode !== "visual";
+    const cdpFallbackEligible = cdpEligible &&
+      workflowPostconditionAllowsCdpFallback(postcondition);
     const initialPostconditionTimeoutMs =
       postcondition?.kind === "trakcare_operative_forms_control_observed"
         ? 10000
@@ -2411,10 +2444,19 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
       record,
       initialPostconditionTimeoutMs
     );
+    if (postconditionOutcome.status === "failed") {
+      postconditionOutcome = {
+        ...postconditionOutcome,
+        reasonCode: workflowPostconditionTimeoutReason(
+          postcondition,
+          postconditionOutcome.reasonCode
+        )
+      };
+    }
     if (
       postconditionOutcome.status === "failed" &&
       postcondition &&
-      cdpEligible
+      cdpFallbackEligible
     ) {
       const cdpResult = await sendToBackground({
         type: "RUN_CDP_TARGET_ACTION",
@@ -2442,6 +2484,12 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
           fallbackError: cdpResult.error
         };
       }
+    }
+    if (
+      postconditionOutcome.status === "verified" &&
+      workflowPostconditionRequiresFreshContext(postcondition)
+    ) {
+      workflowForceFullContext = true;
     }
     postJson(`${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/diagnostics/events`, {
       eventType: "workflow_action",
@@ -2556,6 +2604,7 @@ async function runWorkflowLoop() {
     "trakcare_top_episode_epr_unscoped",
     "trakcare_active_problems_not_opened",
     "trakcare_operative_forms_not_observed",
+    "trakcare_operative_forms_submenu_load_timeout",
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
@@ -4069,6 +4118,7 @@ workflowStartBtn.addEventListener("click", async () => {
     workflowEmrTarget = null;
     workflowActiveTarget = null;
     workflowViewerLease = null;
+    workflowForceFullContext = false;
     workflowContextStates.clear();
     workflowVisualFallbackStates.clear();
     workflowDisclosure.open = true;

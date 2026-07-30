@@ -24,7 +24,7 @@ function structuralPageText(page) {
 
 function controlPageText(page) {
   return [
-    ...(page?.elements || []).flatMap(element => [
+    ...(page?.elements || []).filter(element => element?.visible !== false).flatMap(element => [
       element?.text,
       element?.label,
       element?.ariaLabel,
@@ -291,7 +291,7 @@ function blocked(goal, reasonCode, allowVisualFallback) {
 export function planTrakCareNavigation({ record, page } = {}) {
   const pageStateId = classifyTrakCarePage(page)?.id || "";
   const operativeForms = operativeFormsState(record);
-  if (operativeForms && patientSummaryObserved(page)) {
+  if (operativeForms && pageStateId === "active_problems" && patientSummaryObserved(page)) {
     const { goal, state } = operativeForms;
     const operativeFormsControls = exactVisibleAccessibleControls(
       page?.elements,

@@ -228,5 +228,16 @@ test("TrakCare page classification uses titles and structural evidence without g
     }),
     { id: "operative_forms", confidence: 0.75, matchedBy: "structure" },
   );
+  assert.deepEqual(
+    trakCare.classifyTrakCarePage({
+      title: "",
+      chunks: [],
+      elements: [
+        { ariaLabel: "Current Operation Has Data Loading", visible: false },
+        { ariaLabel: "Active Problems Next Page", visible: true }
+      ]
+    }),
+    { id: "active_problems", confidence: 0.6, matchedBy: "controls" },
+  );
   assert.equal(trakCare.classifyTrakCarePage({ title: "Unrelated", chunks: [], elements: [] }), null);
 });

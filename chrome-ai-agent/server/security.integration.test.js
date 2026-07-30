@@ -832,7 +832,7 @@ test("Active Problems extracts before deterministic pagination and completes onl
 
     const patientSummary = elements => ({
       fullPage: {
-        title: "Patient Summary",
+        title: "Active Problems",
         text: "Patient Summary",
         url: "https://fixture.invalid/patient-summary",
         chunks: [],
