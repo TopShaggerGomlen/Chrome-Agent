@@ -405,7 +405,7 @@ function stoppedRun() {
     records: [{
       ...workflowRecord("record-redacted-001", 0),
       goalState: {
-        version: 4,
+        version: 5,
         currentGoalId: "laboratory.a1c",
         goals: [{ id: "laboratory.a1c", status: "active" }]
       }

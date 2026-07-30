@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export const CONTRACT_GOAL_VERSION = 4;
+export const CONTRACT_GOAL_VERSION = 5;
 
 const GOAL_INSTRUCTIONS = Object.freeze({
   "patient_search.return_to_search": "Use the top-left main menu and the semantic Care Provider Review control to return to Patient Episode Search. If the URL changes but the pane is stale, request a same-URL repaint.",
@@ -10,7 +10,7 @@ const GOAL_INSTRUCTIONS = Object.freeze({
   "chartbook.open_top_episode_menu": "From Episode List, open the action menu for the top displayed episode only. Pause if that row or its menu cannot be identified safely.",
   "chartbook.open_epr": "Choose the visible enabled EPR control from the top episode's open action menu and wait for Active Problems.",
   "comorbidities.active_problems": "Open and read Active Problems, combining only direct diagnosis evidence.",
-  "comorbidities.anaesthesia_comments": "Navigate to Operative Forms and the closest on/before-surgery Anaesthesia Clearance; read comments without updating the form.",
+  "comorbidities.anaesthesia_comments": "Navigate to Operative Forms and the closest on/before-surgery Anaesthesia Clearance; read comments and the numeric ASA Classification without updating the form. If ASA is empty, inspect the previous clearance.",
   "laboratory.a1c": "Open Laboratory Results - All Episodes, use the tabular search for A1c, and inspect results around the surgery date.",
   "laboratory.urine_cultures": "Search laboratory results for urine cultures and inspect enough dated rows to apply closest-before, repeat-within-7-days, and recurrent-UTI rules.",
   "laboratory.urine_examination": "Search for URINE EXAMINATION and inspect the latest result before surgery, including form/table values.",
@@ -18,7 +18,6 @@ const GOAL_INSTRUCTIONS = Object.freeze({
   "radiology.preop_ct": "Open Radiology Results, select the CT KUB closest before surgery, and use the guarded viewer flow for its report.",
   "operations.previous_surgery": "Open Anaesthetic and Operation - All Episode and inspect dated PCNL/URS and prostate-related history.",
   "operations.index_operation": "Open the operation matching the surgery date, then its OR-number Operation Record; read input values and notes without saving.",
-  "operations.anaesthesia_clearance": "Open Operative Forms and the closest on/before-surgery Anaesthesia Clearance; if ASA is empty, inspect the previous clearance.",
   "radiology.postop_ct": "Find the first CT KUB after surgery within 30 days; do not substitute ultrasound.",
   "medications.prophylactic_antibiotic": "Open All Meds and inspect medications around the surgery date for a pre-op prophylactic antibiotic.",
   "medications.discharge_antibiotic": "Remain in All Meds and use the Priority column to identify discharge-classified medications for the index admission through surgery date +5 days.",
@@ -34,7 +33,7 @@ const GOAL_DEFINITIONS = Object.freeze([
   { id: "chartbook.open_top_episode_menu", phase: "chartbook", pageStates: ["episode_list"] },
   { id: "chartbook.open_epr", phase: "chartbook", pageStates: ["episode_list", "active_problems"], completionPageStates: ["active_problems"], completionControlTerms: ["epr", "chartbook"] },
   { id: "comorbidities.active_problems", phase: "comorbidities", pageStates: ["active_problems"], fieldIds: ["K", "M", "N", "V", "W"] },
-  { id: "comorbidities.anaesthesia_comments", phase: "comorbidities", pageStates: ["operative_forms", "anaesthesia_clearance"], fieldIds: ["K", "M", "N"] },
+  { id: "comorbidities.anaesthesia_comments", phase: "comorbidities", pageStates: ["operative_forms", "anaesthesia_clearance"], fieldIds: ["K", "M", "N", "Y"] },
   { id: "laboratory.a1c", phase: "laboratory", pageStates: ["laboratory_results", "test_set_results"], fieldIds: ["L"] },
   { id: "laboratory.urine_cultures", phase: "laboratory", pageStates: ["laboratory_results", "test_set_results"], fieldIds: ["AF", "AI", "AH", "AG", "P", "Q"] },
   { id: "laboratory.urine_examination", phase: "laboratory", pageStates: ["laboratory_results", "test_set_results"], fieldIds: ["AD", "AE", "AC", "AB"] },
@@ -42,7 +41,6 @@ const GOAL_DEFINITIONS = Object.freeze([
   { id: "radiology.preop_ct", phase: "radiology", pageStates: ["radiology_results", "results_detail"], fieldIds: ["BF", "BG", "BH", "AL"] },
   { id: "operations.previous_surgery", phase: "operations", pageStates: ["operation_all_episodes", "operation_record"], fieldIds: ["S", "T", "X"] },
   { id: "operations.index_operation", phase: "operations", pageStates: ["current_operation", "operation_record"], fieldIds: ["R", "CE", "BP"] },
-  { id: "operations.anaesthesia_clearance", phase: "operations", pageStates: ["operative_forms", "anaesthesia_clearance"], fieldIds: ["Y"] },
   { id: "radiology.postop_ct", phase: "radiology", pageStates: ["radiology_results", "results_detail"], fieldIds: ["CS", "CT", "CU", "CV", "CW"] },
   { id: "medications.prophylactic_antibiotic", phase: "medications", pageStates: ["all_meds"], fieldIds: ["BO"] },
   { id: "medications.discharge_antibiotic", phase: "medications", pageStates: ["all_meds"], fieldIds: ["CN", "CO"] },
@@ -309,7 +307,16 @@ export function recordContractFieldEvidence(record, fieldIds = [], completion = 
   const supplied = [...new Set((fieldIds || []).map(String).filter(Boolean))];
   const invalid = supplied.find(fieldId => !allowed.has(fieldId));
   if (invalid) throw new Error(`${invalid} is not part of active goal ${goal.id}.`);
-  goal.resolvedFieldIds = [...new Set([...(goal.resolvedFieldIds || []), ...supplied])]
+  const reusableFieldIds = goal.id === "comorbidities.anaesthesia_comments"
+    ? ["K", "M", "N"].filter(fieldId =>
+      ["found", "not_applicable", "unresolved"].includes(record.fields?.[fieldId]?.status)
+    )
+    : [];
+  goal.resolvedFieldIds = [...new Set([
+    ...(goal.resolvedFieldIds || []),
+    ...reusableFieldIds,
+    ...supplied
+  ])]
     .filter(fieldId => allowed.has(fieldId));
   if (!allowed.size || goal.resolvedFieldIds.length < allowed.size) return false;
   if (goal.id === "comorbidities.active_problems" && completion.traversalComplete !== true) return false;

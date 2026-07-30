@@ -7,7 +7,7 @@ export const TRAKCARE_ADAPTER_ID = "trakcare-chartbook";
 const PHASE_FIELDS = Object.freeze({
   patient_search: [],
   chartbook: [],
-  comorbidities: ["K", "M", "N", "V", "W"],
+  comorbidities: ["K", "M", "N", "V", "W", "Y"],
   laboratory: ["L", "AF", "AI", "AH", "AG", "AD", "AE", "AC", "AB", "AA", "P", "Q"],
   radiology: ["BF", "BG", "BH", "AL", "CS", "CT", "CU", "CV", "CW"],
   operations: ["S", "T", "CE", "BP", "R", "X", "Y"],
@@ -18,10 +18,10 @@ const PHASE_FIELDS = Object.freeze({
 export const TRAKCARE_PHASE_HINTS = Object.freeze({
   patient_search: "Open Patient Episode Search, locate the semantic URN field, type only {{URN}}, run Find, open the matching list result, then continue through Episode List.",
   chartbook: "From Episode List, open the action menu for the top displayed row only, choose its visible enabled EPR control, and verify Active Problems. Pause instead of trying another row.",
-  comorbidities: "Read Active Problems and Anaesthesia Clearance comments. Capture evidence; do not infer diagnoses.",
+  comorbidities: "Read Active Problems, Anaesthesia Clearance comments, and ASA Classification. Capture evidence; do not infer diagnoses.",
   laboratory: "Use Lab Results with targeted searches for A1c, urine culture, urine examination, and creatinine. Keep collection/result dates as evidence.",
   radiology: "Open the closest pre-op CT KUB report. Use the separate viewer only for report reading and return to the EMR afterwards.",
-  operations: "Read the index operation, prior stone procedures, operation notes, and Anaesthesia Clearance. Never save or update a form.",
+  operations: "Read the index operation, prior stone procedures, and operation notes. Never save or update a form.",
   medications: "Read All Meds without changing prescriptions. Use the Priority column to classify discharge medications for the index admission.",
   validation: "Resolve only rule-driven fields, record uncertainty, and request review for any remaining missing evidence."
 });

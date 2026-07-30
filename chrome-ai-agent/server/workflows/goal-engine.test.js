@@ -11,7 +11,7 @@ test("contract goal state starts first and later records at the correct Patient 
   workflows.ensureContractGoalState(first);
   workflows.ensureContractGoalState(later);
 
-  assert.equal(first.goalState.version, 4);
+  assert.equal(first.goalState.version, 5);
   assert.equal(workflows.currentContractGoal(first).id, "patient_search.enter_urn");
   assert.equal(workflows.currentContractGoal(later).id, "patient_search.return_to_search");
   assert.match(workflows.currentContractGoal(later).instruction, /Care Provider Review/i);
@@ -22,11 +22,11 @@ test("contract goal state starts first and later records at the correct Patient 
   assert.ok(!first.goalState.goals.some(goal => goal.id === "chartbook.open_encounter_record"));
 });
 
-test("contract-v3 goal state requires an explicit workflow restart", () => {
+test("contract-v4 goal state requires an explicit workflow restart", () => {
   const record = {
     id: "legacy",
     goalState: {
-      version: 3,
+      version: 4,
       currentGoalId: "chartbook.open_episode",
       goals: [{ id: "chartbook.open_episode", status: "active" }]
     }
@@ -37,7 +37,7 @@ test("contract-v3 goal state requires an explicit workflow restart", () => {
     error => error?.code === "WORKFLOW_RESTART_REQUIRED" &&
       /restart/i.test(error.message)
   );
-  assert.equal(record.goalState.version, 3);
+  assert.equal(record.goalState.version, 4);
 });
 
 test("completing a contract goal advances once and survives rehydration", () => {
@@ -185,7 +185,49 @@ test("verified Operative Forms navigation preserves Anaesthesia Comments until f
 
   assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"]), false);
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
-  assert.equal(workflows.recordContractFieldEvidence(record, ["N"]), true);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["N"]), false);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["Y"]), true);
+  assert.equal(workflows.currentContractGoal(record).id, "laboratory.a1c");
+});
+
+test("the first Anaesthesia Clearance goal owns ASA and no later duplicate visit exists", () => {
+  const definitions = workflows.contractGoalDefinitions();
+  const clearanceGoal = definitions.find(goal => goal.id === "comorbidities.anaesthesia_comments");
+
+  assert.deepEqual(clearanceGoal.fieldIds, ["K", "M", "N", "Y"]);
+  assert.equal(
+    definitions.some(goal => goal.id === "operations.anaesthesia_clearance"),
+    false
+  );
+});
+
+test("Anaesthesia Clearance reuses resolved comorbidities but requires ASA from this visit", () => {
+  const record = {
+    id: "anaesthesia-asa",
+    queueIndex: 0,
+    phase: "queued",
+    fields: {
+      K: { status: "found", value: 1 },
+      M: { status: "found", value: 0 },
+      N: { status: "not_applicable", value: "N/A" }
+    }
+  };
+  workflows.ensureContractGoalState(record);
+  while (workflows.currentContractGoal(record)?.id !== "comorbidities.anaesthesia_comments") {
+    workflows.completeContractGoal(record, workflows.currentContractGoal(record).id, { method: "test" });
+  }
+
+  assert.equal(
+    workflows.recordContractFieldEvidence(record, [], { pageStateId: "anaesthesia_clearance" }),
+    false
+  );
+  assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
+
+  record.fields.Y = { status: "found", value: 3 };
+  assert.equal(
+    workflows.recordContractFieldEvidence(record, ["Y"], { pageStateId: "anaesthesia_clearance" }),
+    true
+  );
   assert.equal(workflows.currentContractGoal(record).id, "laboratory.a1c");
 });
 

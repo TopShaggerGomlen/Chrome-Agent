@@ -924,10 +924,10 @@ test("Active Problems extracts before deterministic pagination and completes onl
     );
     assert.equal(preservedAnaesthesiaGoal.lastOutcome.status, "verified");
 
-    const anaesthesiaFields = ["K", "M", "N"].map(fieldId => ({
+    const anaesthesiaFields = ["K", "M", "N", "Y"].map(fieldId => ({
       ...found,
       fieldId,
-      value: fieldId === "K" ? "1" : "0"
+      value: fieldId === "K" ? "1" : fieldId === "Y" ? "3" : "0"
     }));
     fakeOllama.setOutput({
       reply: "Anaesthesia comments observed.",
@@ -946,7 +946,7 @@ test("Active Problems extracts before deterministic pagination and completes onl
         formValues: []
       }
     });
-    assert.deepEqual(evidenceStep.fieldsUpdated, ["K", "M", "N"]);
+    assert.deepEqual(evidenceStep.fieldsUpdated, ["K", "M", "N", "Y"]);
     assert.equal(evidenceStep.run.records[0].goalState.currentGoalId, "laboratory.a1c");
   } finally {
     await fakeOllama.close();
