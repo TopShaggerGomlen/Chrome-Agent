@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 
+export const CONTRACT_GOAL_VERSION = 3;
+
 const GOAL_INSTRUCTIONS = Object.freeze({
   "patient_search.return_to_search": "Use the top-left main menu and the semantic Care Provider Review control to return to Patient Episode Search. If the URL changes but the pane is stale, request a same-URL repaint.",
   "patient_search.enter_urn": "Locate the semantic URN input, never MRN, and type the literal {{URN}} token.",
   "patient_search.find": "Activate the semantic Find button and wait for Patient List.",
   "patient_search.open_patient": "Open the patient result by its observed URN/link control and wait for Episode List.",
-  "chartbook.open_episode": "From Episode List, use a recent episode's action menu without depending on generated element IDs.",
-  "chartbook.open_encounter_record": "Choose Encounter Record from the observed episode action menu.",
-  "chartbook.open_epr": "Open the EPR/Chartbook control in Encounter Record.",
+  "chartbook.open_top_episode_menu": "From Episode List, open the action menu for the top displayed episode only. Pause if that row or its menu cannot be identified safely.",
+  "chartbook.open_epr": "Choose the visible enabled EPR control from the top episode's open action menu and wait for Active Problems.",
   "comorbidities.active_problems": "Open and read Active Problems, combining only direct diagnosis evidence.",
   "comorbidities.anaesthesia_comments": "Navigate to Operative Forms and the closest on/before-surgery Anaesthesia Clearance; read comments without updating the form.",
   "laboratory.a1c": "Open Laboratory Results - All Episodes, use the tabular search for A1c, and inspect results around the surgery date.",
@@ -30,9 +31,8 @@ const GOAL_DEFINITIONS = Object.freeze([
   { id: "patient_search.enter_urn", phase: "patient_search", pageStates: ["patient_episode_search"] },
   { id: "patient_search.find", phase: "patient_search", pageStates: ["patient_episode_search", "patient_list"], completionPageStates: ["patient_list"] },
   { id: "patient_search.open_patient", phase: "patient_search", pageStates: ["patient_list", "episode_list"], completionPageStates: ["episode_list"], completionControlTerms: ["patient", "urn"] },
-  { id: "chartbook.open_episode", phase: "chartbook", pageStates: ["episode_list", "episode_registration"], completionPageStates: ["episode_registration"], completionOnActionEffect: true },
-  { id: "chartbook.open_encounter_record", phase: "chartbook", pageStates: ["episode_list", "episode_registration"], completionPageStates: ["episode_registration"], completionControlTerms: ["encounter record"] },
-  { id: "chartbook.open_epr", phase: "chartbook", pageStates: ["episode_registration", "active_problems"], completionPageStates: ["active_problems"], completionControlTerms: ["epr", "chartbook"] },
+  { id: "chartbook.open_top_episode_menu", phase: "chartbook", pageStates: ["episode_list"] },
+  { id: "chartbook.open_epr", phase: "chartbook", pageStates: ["episode_list", "active_problems"], completionPageStates: ["active_problems"], completionControlTerms: ["epr", "chartbook"] },
   { id: "comorbidities.active_problems", phase: "comorbidities", pageStates: ["active_problems"], fieldIds: ["K", "M", "N", "V", "W"] },
   { id: "comorbidities.anaesthesia_comments", phase: "comorbidities", pageStates: ["operative_forms", "anaesthesia_clearance"], fieldIds: ["K", "M", "N"] },
   { id: "laboratory.a1c", phase: "laboratory", pageStates: ["laboratory_results", "test_set_results"], fieldIds: ["L"] },
@@ -57,6 +57,15 @@ function nowIso() {
 const FAILURE_MESSAGES = Object.freeze({
   trakcare_urn_value_not_applied: "The URN value was not observable after input.",
   trakcare_patient_list_not_opened: "Find did not open the Patient List.",
+  trakcare_top_episode_row_not_observed: "The top displayed Episode List row could not be identified.",
+  trakcare_top_episode_menu_not_observed: "The action menu for the top displayed episode was not observable.",
+  trakcare_top_episode_menu_unscoped: "The top episode row and action menu could not be associated with one unique frame and control.",
+  trakcare_top_episode_menu_not_opened: "The top episode action menu did not expose EPR.",
+  trakcare_top_episode_epr_not_observed: "EPR was not present in the opened top episode menu.",
+  trakcare_top_episode_epr_disabled: "EPR in the opened top episode menu was disabled.",
+  trakcare_top_episode_epr_unscoped: "EPR could not be associated uniquely with the top episode menu.",
+  trakcare_active_problems_not_opened: "Selecting EPR did not open Active Problems.",
+  workflow_restart_required: "The run uses an older navigation contract and must be restarted.",
   workflow_scroll_position_unchanged: "The selected scroll region did not move.",
   workflow_field_value_unchanged: "Typing did not apply a new value to the intended field.",
   workflow_destination_not_opened: "The expected destination page did not open.",
@@ -94,7 +103,15 @@ function goalForRecord(definition) {
 
 export function ensureContractGoalState(record) {
   if (!record || typeof record !== "object") throw new Error("Workflow record is required.");
-  if (record.goalState?.version === 2 && Array.isArray(record.goalState.goals)) {
+  if (record.goalState && (
+    record.goalState.version !== CONTRACT_GOAL_VERSION ||
+    !Array.isArray(record.goalState.goals)
+  )) {
+    const error = new Error("This workflow uses an older navigation contract and must be restarted.");
+    error.code = "WORKFLOW_RESTART_REQUIRED";
+    throw error;
+  }
+  if (record.goalState?.version === CONTRACT_GOAL_VERSION) {
     for (const goal of record.goalState.goals) {
       const definition = GOAL_DEFINITIONS.find(candidate => candidate.id === goal.id);
       if (!definition) continue;
@@ -114,7 +131,7 @@ export function ensureContractGoalState(record) {
     .map(goalForRecord);
   if (goals[0]) goals[0].status = "active";
   record.goalState = {
-    version: 2,
+    version: CONTRACT_GOAL_VERSION,
     currentGoalId: goals[0]?.id || "",
     goals,
     createdAt: nowIso(),
@@ -240,7 +257,9 @@ export function reconcileContractGoalEvidence(record, evidence = {}) {
     decisionGoalId === "patient_search.find" &&
     reasonCode === "trakcare_urn_matches";
   const observedNavigationDestination = (goal.completionPageStates || []).includes(pageStateId);
-  if (!observedReturnToSearch && !observedMatchingUrn && !observedNavigationDestination) return false;
+  if (!observedReturnToSearch &&
+      !observedMatchingUrn &&
+      !observedNavigationDestination) return false;
 
   completeContractGoal(record, goal.id, {
     method: "observation",

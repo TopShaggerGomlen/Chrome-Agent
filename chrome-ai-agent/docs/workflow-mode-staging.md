@@ -18,8 +18,11 @@ while a row is written.
 
 - Patient Search enters the queued value in URN, not MRN, and opens Patient
   List exactly once.
-- Episode List → Encounter Record → EPR/Chartbook completes using observed
-  controls even when content is nested in frames.
+- Episode List opens the action menu for the top displayed row only, selects
+  its visible enabled EPR control, and verifies that Active Problems opens.
+  It must pause rather than trying another row when the top row or EPR is
+  unavailable. This safety-critical transition uses semantic DOM controls with
+  guarded CDP retry; unbound screenshot-coordinate fallback is disabled.
 - Long result/history/medication panes scroll incrementally and stop at their
   actual boundary without repeating the same unchanged region.
 - Active Problems and Anaesthesia Clearance contribute only direct evidence.
@@ -39,3 +42,7 @@ Do not repeatedly restart the whole run. Copy the complete Workflow status,
 then click **Diagnostics JSON**. The export contains no queued URN and records
 the failing goal, classified page, action/method (DOM, CDP, or visual),
 postcondition, attempt, reason code, frame coverage, and correlation ID.
+
+Runs created with the older contract-v2 navigation sequence are intentionally
+marked `restart_required` and cannot be resumed. Delete that run and start a
+new one so the top-row EPR safeguards apply from the beginning.

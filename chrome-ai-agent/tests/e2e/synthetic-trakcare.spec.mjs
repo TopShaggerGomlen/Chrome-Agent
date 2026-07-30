@@ -128,7 +128,7 @@ test("workflow observation enforces the 128-frame cap with explicit coverage", a
   expect(observed.page.warnings.join(" ")).toContain("limited to 128 of 131 frames");
 });
 
-test("synthetic TrakCare path supports stable MRN search, patient opening, EPR navigation, and dynamic lab observation", async ({ extensionContext }) => {
+test("synthetic TrakCare path opens EPR only from the top Episode List row and supports dynamic lab observation", async ({ extensionContext }) => {
   const target = await extensionContext.newPage();
   const panel = await openSidePanelPage(extensionContext);
   await target.goto(`${fixtureOrigin}/trakcare/search`);
@@ -139,10 +139,12 @@ test("synthetic TrakCare path supports stable MRN search, patient opening, EPR n
   await expect(target.locator("#patient-result")).toBeVisible();
   await runObservedAction(panel, "synthetic-open-patient", "#patient-result");
   await target.waitForURL(/\/trakcare\/episodes/);
-  await runObservedAction(panel, "synthetic-open-encounter", "#encounter-record");
-  await target.waitForURL(/\/trakcare\/encounter/);
-  await runObservedAction(panel, "synthetic-open-epr", "#epr");
-  await target.waitForURL(/section=summary/);
+  await runObservedAction(panel, "synthetic-open-top-episode-menu", "#top-episode-menu");
+  await expect(target.locator("#top-epr")).toBeVisible();
+  await runObservedAction(panel, "synthetic-open-epr", "#top-epr");
+  await target.waitForURL(/section=problems/);
+  expect(await target.evaluate(() => sessionStorage.getItem("topEpisodeMenuClicks"))).toBe("1");
+  expect(await target.evaluate(() => sessionStorage.getItem("lowerEpisodeMenuClicks"))).toBeNull();
   await runObservedAction(panel, "synthetic-open-labs", "#laboratory");
   await target.waitForURL(/section=laboratory/);
   await expect(target.locator("#delayed-results")).toContainText("HbA1c");

@@ -1,4 +1,5 @@
 import { TRAKCARE_CONTRACT_SET } from "./trakcare-contracts.js";
+import { currentContractGoal } from "./goal-engine.js";
 
 function normalized(value) {
   return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -137,6 +138,92 @@ function collectionAction(type, element, text, description) {
   };
 }
 
+function semanticControlValues(element) {
+  return [...new Set([
+    element?.ariaLabel,
+    element?.label,
+    element?.text,
+    element?.valueText,
+    element?.name,
+  ].map(normalized).filter(Boolean))];
+}
+
+function episodeRowNumber(element) {
+  const match = semanticControlValues(element)
+    .map(value => value.match(/\brow\s+(\d+)\s*$/i))
+    .find(Boolean);
+  if (!match) return null;
+  const rowNumber = Number(match[1]);
+  return Number.isSafeInteger(rowNumber) && rowNumber >= 0 ? rowNumber : null;
+}
+
+function topEpisodeTarget(elements) {
+  const rowElements = (elements || [])
+    .map(element => ({ element, rowNumber: episodeRowNumber(element) }))
+    .filter(candidate => candidate.rowNumber !== null);
+  if (!rowElements.length) {
+    return { reasonCode: "trakcare_top_episode_row_not_observed", menu: null };
+  }
+
+  const frameIds = [...new Set(rowElements.map(candidate =>
+    Number(candidate.element?.frameId || 0)
+  ))];
+  if (frameIds.length !== 1) {
+    return { reasonCode: "trakcare_top_episode_menu_unscoped", menu: null };
+  }
+
+  const frameId = frameIds[0];
+  const rowNumber = Math.min(...rowElements.map(candidate => candidate.rowNumber));
+  const expected = normalized(`Episode List Action Menu Row ${rowNumber}`);
+  const menus = rowElements
+    .filter(candidate =>
+      Number(candidate.element?.frameId || 0) === frameId &&
+      semanticControlValues(candidate.element).includes(expected)
+    )
+    .map(candidate => candidate.element);
+  if (!menus.length || menus.every(menu => menu?.disabled)) {
+    return { reasonCode: "trakcare_top_episode_menu_not_observed", menu: null };
+  }
+  if (menus.length !== 1) {
+    return { reasonCode: "trakcare_top_episode_menu_unscoped", menu: null };
+  }
+  return { reasonCode: "", menu: menus[0] };
+}
+
+function eprMenuItems(elements) {
+  return (elements || []).filter(element => {
+    const role = normalized(element?.role);
+    const tag = normalized(element?.tag);
+    const supportedControl = ["button", "link", "menuitem"].includes(role) ||
+      ["a", "button", "input"].includes(tag);
+    return supportedControl &&
+      semanticControlValues(element).some(value =>
+        /^epr(?:\s+link)?(?:[.\s]|$)/i.test(value)
+      );
+  });
+}
+
+function eprAction(element) {
+  return {
+    kind: "action",
+    planningMode: "deterministic",
+    goal: "chartbook.open_epr",
+    action: collectionAction(
+      "click",
+      element,
+      "",
+      "Open EPR from the top displayed episode's observed action menu."
+    ),
+    postcondition: {
+      kind: "page_matches_contract",
+      contractId: "active_problems",
+      failureReasonCode: "trakcare_active_problems_not_opened",
+    },
+    reasonCode: "trakcare_top_episode_epr_observed",
+    allowVisualFallback: false,
+  };
+}
+
 function blocked(goal, reasonCode, allowVisualFallback) {
   return {
     kind: "blocked",
@@ -150,8 +237,58 @@ function blocked(goal, reasonCode, allowVisualFallback) {
 }
 
 export function planTrakCareNavigation({ record, page } = {}) {
+  const pageStateId = classifyTrakCarePage(page)?.id || "";
+  if (pageStateId === "episode_list") {
+    const goal = currentContractGoal(record);
+    if (!["chartbook.open_top_episode_menu", "chartbook.open_epr"].includes(goal?.id)) {
+      return null;
+    }
+
+    const eprItems = eprMenuItems(page?.elements);
+    if (goal.id === "chartbook.open_top_episode_menu" && eprItems.length) {
+      return blocked(goal.id, "trakcare_top_episode_epr_unscoped", false);
+    }
+
+    const target = topEpisodeTarget(page?.elements);
+    if (!target.menu) {
+      return blocked(goal.id, target.reasonCode, false);
+    }
+    const menu = target.menu;
+    if (goal.id === "chartbook.open_epr") {
+      if (!eprItems.length) {
+        return blocked(goal.id, "trakcare_top_episode_epr_not_observed", false);
+      }
+      const menuFrameId = Number(menu.frameId || 0);
+      if (eprItems.length !== 1 ||
+          Number(eprItems[0].frameId || 0) !== menuFrameId) {
+        return blocked(goal.id, "trakcare_top_episode_epr_unscoped", false);
+      }
+      if (eprItems[0].disabled) {
+        return blocked(goal.id, "trakcare_top_episode_epr_disabled", false);
+      }
+      return eprAction(eprItems[0]);
+    }
+    return {
+      kind: "action",
+      planningMode: "deterministic",
+      goal: goal.id,
+      action: collectionAction(
+        "click",
+        menu,
+        "",
+        "Open the action menu for the top displayed episode."
+      ),
+      postcondition: {
+        kind: "trakcare_epr_menu_observed",
+        frameId: Number(menu.frameId || 0),
+      },
+      reasonCode: "trakcare_top_episode_menu_observed",
+      allowVisualFallback: false,
+    };
+  }
+
   if (!["queued", "patient_search"].includes(String(record?.phase || "")) ||
-      !pageMatches(page, "patient_episode_search")) return null;
+      pageStateId !== "patient_episode_search") return null;
 
   const urn = bestElement(page?.elements, urnScore);
   if (!urn) return blocked("patient_search.enter_urn", "trakcare_search_controls_not_observed", true);

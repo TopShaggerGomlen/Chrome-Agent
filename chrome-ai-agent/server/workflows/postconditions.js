@@ -61,10 +61,25 @@ export function planWorkflowPostcondition(action, page, goal) {
   if (action.type === "visualType") {
     return { kind: "semantic_urn_value_applied" };
   }
+  const clickAction = ["click", "visualClick"].includes(action.type);
+  if (clickAction && goal?.id === "chartbook.open_top_episode_menu") {
+    return {
+      kind: "trakcare_epr_menu_observed",
+      frameId: Number(action.frameId || 0)
+    };
+  }
+  if (clickAction && goal?.id === "chartbook.open_epr") {
+    return {
+      kind: "page_matches_any_contract",
+      contractIds: ["active_problems"],
+      titleTerms: [titleTermsForContract("active_problems")],
+      failureReasonCode: "trakcare_active_problems_not_opened"
+    };
+  }
   const completionPageStates = Array.isArray(goal?.completionPageStates)
     ? goal.completionPageStates
     : [];
-  if (action.type === "click" && goal?.completionOnActionEffect) {
+  if (clickAction && goal?.completionOnActionEffect) {
     return {
       kind: "observation_changed",
       previousFingerprint: workflowObservationFingerprint(page),
@@ -82,7 +97,7 @@ export function planWorkflowPostcondition(action, page, goal) {
   ].join(" ").toLowerCase();
   const targetsDestination = !completionControlTerms.length ||
     completionControlTerms.some(term => actionText.includes(String(term).toLowerCase()));
-  if (action.type === "click" && completionPageStates.length && targetsDestination) {
+  if (clickAction && completionPageStates.length && targetsDestination) {
     return {
       kind: "page_matches_any_contract",
       contractIds: [...completionPageStates],

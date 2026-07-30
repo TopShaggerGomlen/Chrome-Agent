@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as navigation from "./trakcare-adapter.js";
+import * as workflows from "./index.js";
 
 test("TrakCare navigation exposes a deterministic planner", () => {
   assert.equal(typeof navigation.planTrakCareNavigation, "function");
@@ -65,6 +66,51 @@ function patientSearchPage(urnValue = "") {
 }
 
 const record = { phase: "patient_search", mrn: "SYN-1001" };
+
+function episodeRecord({ eprGoal = false } = {}) {
+  const workflowRecord = { id: "episode", phase: "queued", queueIndex: 0 };
+  workflows.ensureContractGoalState(workflowRecord);
+  for (const goalId of [
+    "patient_search.enter_urn",
+    "patient_search.find",
+    "patient_search.open_patient",
+  ]) {
+    workflows.completeContractGoal(workflowRecord, goalId, { method: "test" });
+  }
+  if (eprGoal) {
+    workflows.completeContractGoal(workflowRecord, "chartbook.open_top_episode_menu", {
+      method: "test"
+    });
+  }
+  return workflowRecord;
+}
+
+function episodeListPage(elements = []) {
+  return {
+    title: "Episode List: synthetic",
+    text: "Episode List",
+    chunks: [],
+    formValues: [],
+    elements
+  };
+}
+
+function episodeControl(text, selector, extra = {}) {
+  return {
+    frameId: 0,
+    selector,
+    shadowPath: [],
+    tag: "button",
+    role: "button",
+    type: "button",
+    text,
+    label: "",
+    name: "",
+    ariaLabel: text,
+    disabled: false,
+    ...extra
+  };
+}
 
 test("empty semantic URN field produces one tokenized type action", () => {
   const decision = navigation.planTrakCareNavigation({
@@ -182,4 +228,216 @@ test("URN form state is matched within the same shadow root", () => {
   assert.equal(decision.kind, "action");
   assert.equal(decision.action.type, "type");
   assert.deepEqual(decision.action.shadowPath, ["#patient-search-host"]);
+});
+
+test("Episode List deterministically opens the menu for the smallest visible row number", () => {
+  const page = episodeListPage([
+    episodeControl("Episode List Action Menu Row 3", "#later-row"),
+    episodeControl("Admission Date Row 2", "#top-row-date", { tag: "span", role: "" }),
+    episodeControl("Episode List Action Menu Row 2", "#top-row-menu"),
+    episodeControl("Admission Date Row 3", "#later-row-date", { tag: "span", role: "" }),
+  ]);
+
+  const decision = navigation.planTrakCareNavigation({
+    record: episodeRecord(),
+    page
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.planningMode, "deterministic");
+  assert.equal(decision.goal, "chartbook.open_top_episode_menu");
+  assert.equal(decision.action.selector, "#top-row-menu");
+  assert.equal(decision.action.type, "click");
+  assert.match(decision.action.description, /top displayed episode/i);
+  assert.deepEqual(decision.postcondition, {
+    kind: "trakcare_epr_menu_observed",
+    frameId: 0
+  });
+  assert.equal(decision.allowVisualFallback, false);
+});
+
+test("Episode List never substitutes a lower row when the top row menu is absent", () => {
+  const page = episodeListPage([
+    episodeControl("Admission Date Row 2", "#top-row-date", { tag: "span", role: "" }),
+    episodeControl("Episode List Action Menu Row 3", "#later-row-menu"),
+  ]);
+
+  const decision = navigation.planTrakCareNavigation({
+    record: episodeRecord(),
+    page
+  });
+
+  assert.equal(decision.kind, "blocked");
+  assert.equal(decision.goal, "chartbook.open_top_episode_menu");
+  assert.equal(decision.reasonCode, "trakcare_top_episode_menu_not_observed");
+  assert.equal(decision.allowVisualFallback, false);
+});
+
+test("Episode List pauses when no visible row identity can be established", () => {
+  const decision = navigation.planTrakCareNavigation({
+    record: episodeRecord(),
+    page: episodeListPage([
+      episodeControl("Episode List Action Menu", "#unscoped-menu"),
+    ])
+  });
+
+  assert.equal(decision.kind, "blocked");
+  assert.equal(decision.reasonCode, "trakcare_top_episode_row_not_observed");
+  assert.equal(decision.allowVisualFallback, false);
+});
+
+test("Episode List rejects cross-frame and duplicate top-row menu evidence", () => {
+  const crossFrame = navigation.planTrakCareNavigation({
+    record: episodeRecord(),
+    page: episodeListPage([
+      episodeControl("Admission Date Row 2", "#row-frame-4", {
+        frameId: 4,
+        tag: "span",
+        role: ""
+      }),
+      episodeControl("Episode List Action Menu Row 2", "#menu-frame-9", {
+        frameId: 9
+      }),
+    ])
+  });
+  assert.equal(crossFrame.kind, "blocked");
+  assert.equal(crossFrame.reasonCode, "trakcare_top_episode_menu_unscoped");
+
+  const duplicate = navigation.planTrakCareNavigation({
+    record: episodeRecord(),
+    page: episodeListPage([
+      episodeControl("Admission Date Row 2", "#row-frame-4", {
+        frameId: 4,
+        tag: "span",
+        role: ""
+      }),
+      episodeControl("Episode List Action Menu Row 2", "#first-menu", {
+        frameId: 4
+      }),
+      episodeControl("Episode List Action Menu Row 2", "#second-menu", {
+        frameId: 4
+      }),
+    ])
+  });
+  assert.equal(duplicate.kind, "blocked");
+  assert.equal(duplicate.reasonCode, "trakcare_top_episode_menu_unscoped");
+});
+
+test("a pre-existing EPR cannot stand in for opening the top episode menu", () => {
+  const page = episodeListPage([
+    episodeControl("Admission Date Row 2", "#top-row-date", { tag: "span", role: "" }),
+    episodeControl("Episode List Action Menu Row 2", "#top-row-menu"),
+    episodeControl("EPR Link. Menu item in Main Menu.", "#epr", {
+      tag: "a",
+      role: "menuitem",
+      type: ""
+    }),
+  ]);
+
+  const decision = navigation.planTrakCareNavigation({
+    record: episodeRecord(),
+    page
+  });
+
+  assert.equal(decision.kind, "blocked");
+  assert.equal(decision.goal, "chartbook.open_top_episode_menu");
+  assert.equal(decision.reasonCode, "trakcare_top_episode_epr_unscoped");
+  assert.equal(decision.allowVisualFallback, false);
+});
+
+test("the active EPR goal selects one EPR in the exact top-menu frame", () => {
+  const page = episodeListPage([
+    episodeControl("Admission Date Row 2", "#top-row-date", {
+      tag: "span",
+      role: "",
+      frameId: 4
+    }),
+    episodeControl("Episode List Action Menu Row 2", "#top-row-menu", {
+      frameId: 4
+    }),
+    episodeControl("EPR Link. Menu item in Main Menu.", "#epr", {
+      frameId: 4,
+      tag: "a",
+      role: "menuitem",
+      type: ""
+    }),
+  ]);
+
+  const decision = navigation.planTrakCareNavigation({
+    record: episodeRecord({ eprGoal: true }),
+    page
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.goal, "chartbook.open_epr");
+  assert.equal(decision.action.selector, "#epr");
+  assert.deepEqual(decision.postcondition, {
+    kind: "page_matches_contract",
+    contractId: "active_problems",
+    failureReasonCode: "trakcare_active_problems_not_opened"
+  });
+  assert.equal(decision.allowVisualFallback, false);
+});
+
+test("the active EPR goal rejects cross-frame and duplicate EPR controls", () => {
+  const controls = [
+    episodeControl("Episode List Action Menu Row 2", "#top-row-menu", {
+      frameId: 4
+    }),
+    episodeControl("EPR Link. Menu item in Main Menu.", "#other-frame-epr", {
+      frameId: 5,
+      tag: "a",
+      role: "menuitem"
+    }),
+  ];
+  const crossFrame = navigation.planTrakCareNavigation({
+    record: episodeRecord({ eprGoal: true }),
+    page: episodeListPage(controls)
+  });
+  assert.equal(crossFrame.kind, "blocked");
+  assert.equal(crossFrame.reasonCode, "trakcare_top_episode_epr_unscoped");
+
+  controls.push(episodeControl("EPR Link. Menu item in Main Menu.", "#first-epr", {
+    frameId: 4,
+    tag: "a",
+    role: "menuitem"
+  }));
+  controls.push(episodeControl("EPR Link. Menu item in Main Menu.", "#second-epr", {
+    frameId: 4,
+    tag: "a",
+    role: "menuitem"
+  }));
+  const duplicate = navigation.planTrakCareNavigation({
+    record: episodeRecord({ eprGoal: true }),
+    page: episodeListPage(controls)
+  });
+  assert.equal(duplicate.kind, "blocked");
+  assert.equal(duplicate.reasonCode, "trakcare_top_episode_epr_unscoped");
+});
+
+test("the active EPR goal pauses immediately when EPR is absent or disabled", () => {
+  const missing = navigation.planTrakCareNavigation({
+    record: episodeRecord({ eprGoal: true }),
+    page: episodeListPage([
+      episodeControl("Episode List Action Menu Row 2", "#top-row-menu"),
+    ])
+  });
+  assert.equal(missing.kind, "blocked");
+  assert.equal(missing.reasonCode, "trakcare_top_episode_epr_not_observed");
+  assert.equal(missing.allowVisualFallback, false);
+
+  const disabled = navigation.planTrakCareNavigation({
+    record: episodeRecord({ eprGoal: true }),
+    page: episodeListPage([
+      episodeControl("Episode List Action Menu Row 2", "#top-row-menu"),
+      episodeControl("EPR Link. Menu item in Main Menu.", "#epr", {
+        tag: "a",
+        role: "menuitem",
+        disabled: true
+      }),
+    ])
+  });
+  assert.equal(disabled.kind, "blocked");
+  assert.equal(disabled.reasonCode, "trakcare_top_episode_epr_disabled");
+  assert.equal(disabled.allowVisualFallback, false);
 });

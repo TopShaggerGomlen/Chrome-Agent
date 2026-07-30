@@ -265,7 +265,30 @@ const fixtureServer = http.createServer((req, res) => {
       "Synthetic TrakCare - Episode List",
       `<header id="patient-banner">Synthetic Patient · URN SYN-1001</header>
        <h1>Episode List</h1>
-       <a id="encounter-record" href="/trakcare/encounter?urn=SYN-1001">Encounter Record</a>`
+       <table>
+         <tr><th>Episode</th><th>Admission Date</th><th>Actions</th></tr>
+         <tr>
+           <td><span aria-label="Episode Number Row 2">EP-TOP</span></td>
+           <td><span aria-label="Admission Date Row 2">2026-01-15</span></td>
+           <td><button id="top-episode-menu" aria-label="Episode List Action Menu Row 2" type="button">Menu</button></td>
+         </tr>
+         <tr>
+           <td><span aria-label="Episode Number Row 3">EP-OLDER</span></td>
+           <td><span aria-label="Admission Date Row 3">2025-11-03</span></td>
+           <td><button id="lower-episode-menu" aria-label="Episode List Action Menu Row 3" type="button">Menu</button></td>
+         </tr>
+       </table>
+       <nav id="episode-action-menu" aria-live="polite"></nav>`,
+      `document.querySelector('#top-episode-menu').addEventListener('click', () => {
+        sessionStorage.setItem('topEpisodeMenuClicks', String(Number(sessionStorage.getItem('topEpisodeMenuClicks') || 0) + 1));
+        document.querySelector('#episode-action-menu').innerHTML =
+          '<a id="top-epr" role="menuitem" aria-label="EPR Link. Menu item in Main Menu." href="/trakcare/chartbook?section=problems&urn=SYN-1001">EPR</a>';
+       });
+       document.querySelector('#lower-episode-menu').addEventListener('click', () => {
+        sessionStorage.setItem('lowerEpisodeMenuClicks', String(Number(sessionStorage.getItem('lowerEpisodeMenuClicks') || 0) + 1));
+        document.querySelector('#episode-action-menu').innerHTML =
+          '<a id="lower-epr" role="menuitem" aria-label="EPR Link. Menu item in Main Menu." href="/trakcare/chartbook?section=problems&urn=SYN-1001">EPR</a>';
+       });`
     ));
   }
 
@@ -347,6 +370,22 @@ function stoppedRun() {
   };
 }
 
+function restartRequiredRun() {
+  return {
+    ...stoppedRun(),
+    status: "stopped",
+    metadata: { workflowEngine: "contract-v2" },
+    records: [{
+      ...workflowRecord("record-redacted-001", 0, "chartbook"),
+      goalState: {
+        version: 2,
+        currentGoalId: "chartbook.open_episode",
+        goals: [{ id: "chartbook.open_episode", status: "active" }]
+      }
+    }]
+  };
+}
+
 const testState = {
   scenario: "restore-stopped",
   agentActionCount: 1,
@@ -389,9 +428,11 @@ function configureTestState(configuration = {}) {
   testState.workbookApprovals = 0;
   const workbookState = configuration.workbookState || ({ conflict: "conflict", locked: "locked", sync_pending: "sync_pending" }[testState.scenario] || "ready");
   testState.workbook = workbookFixture(workbookState);
-  testState.workflowRun = testState.scenario === "restore-stopped" || testState.scenario === "resume"
-    ? stoppedRun()
-    : null;
+  testState.workflowRun = testState.scenario === "restart-required"
+    ? restartRequiredRun()
+    : testState.scenario === "restore-stopped" || testState.scenario === "resume"
+      ? stoppedRun()
+      : null;
   return publicTestState();
 }
 
@@ -521,8 +562,17 @@ const backendServer = http.createServer(async (req, res) => {
       workbookId: body.workbookId,
       pathAlias: body.pathAlias || "demo",
       records: Array.from({ length: recordCount }, (_, index) => ({
-        ...workflowRecord(`record-redacted-00${index + 1}`, index, workbookRun ? "review" : "patient_search"),
-        ...(testState.scenario.startsWith("deterministic-search") ? { mrn: "SYN-1001" } : {})
+        ...workflowRecord(
+          `record-redacted-00${index + 1}`,
+          index,
+          workbookRun
+            ? "review"
+            : testState.scenario.startsWith("episode-navigation")
+              ? "chartbook"
+              : "patient_search"
+        ),
+        ...((testState.scenario.startsWith("deterministic-search") ||
+            testState.scenario.startsWith("episode-navigation")) ? { mrn: "SYN-1001" } : {})
       }))
     };
     return json(res, req, 201, testState.workflowRun);
@@ -602,6 +652,70 @@ const backendServer = http.createServer(async (req, res) => {
       return json(res, req, 200, workflowStep(testState.workflowRun, {
         done: testState.workflowVisualPlanCount > 0
       }));
+    }
+
+    if (testState.scenario.startsWith("episode-navigation")) {
+      testState.workflowPlanCompleted += 1;
+      if (testState.scenario === "episode-navigation-menu-missing") {
+        return json(res, req, 200, {
+          ...workflowStep(testState.workflowRun, { done: false }),
+          planningMode: "deterministic",
+          goal: "chartbook.open_top_episode_menu",
+          reasonCode: "trakcare_top_episode_menu_not_observed",
+          allowVisualFallback: false,
+          action: null,
+          postcondition: null
+        });
+      }
+      if (testState.workflowPlanCompleted === 1) {
+        return json(res, req, 200, {
+          ...workflowStep(testState.workflowRun, { done: false }),
+          planningMode: "deterministic",
+          goal: "chartbook.open_top_episode_menu",
+          completesGoal: true,
+          reasonCode: "trakcare_top_episode_menu_observed",
+          allowVisualFallback: false,
+          action: {
+            type: "click",
+            selector: "#top-episode-menu",
+            frameId: 0,
+            shadowPath: [],
+            text: "",
+            description: "Open the action menu for the top displayed episode."
+          },
+          postcondition: { kind: "trakcare_epr_menu_observed", frameId: 0 }
+        });
+      }
+      if (testState.workflowPlanCompleted === 2) {
+        return json(res, req, 200, {
+          ...workflowStep(testState.workflowRun, { done: false }),
+          planningMode: "deterministic",
+          goal: "chartbook.open_epr",
+          completesGoal: true,
+          reasonCode: "trakcare_top_episode_epr_observed",
+          allowVisualFallback: false,
+          action: {
+            type: "click",
+            selector: "#top-epr",
+            frameId: 0,
+            shadowPath: [],
+            text: "",
+            description: "Open EPR from the top displayed episode's observed action menu."
+          },
+          postcondition: {
+            kind: "page_matches_contract",
+            contractId: "active_problems",
+            failureReasonCode: "trakcare_active_problems_not_opened"
+          }
+        });
+      }
+      testState.workflowRun = {
+        ...testState.workflowRun,
+        records: testState.workflowRun.records.map((item, index) =>
+          index === recordIndex ? { ...item, phase: "review" } : item),
+        revision: testState.workflowRun.revision + 1
+      };
+      return json(res, req, 200, workflowStep(testState.workflowRun, { done: true }));
     }
 
     if (testState.scenario.startsWith("deterministic-search")) {

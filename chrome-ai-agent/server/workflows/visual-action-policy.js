@@ -62,6 +62,8 @@ export function validateVisualWorkflowAction(action, visualContext, options = {}
     if (!/\burn\b/i.test(normalized.description)) {
       reasons.push("Visual typing must explicitly target the Patient Search URN field.");
     }
+  } else if (["chartbook.open_top_episode_menu", "chartbook.open_epr"].includes(options.goalId)) {
+    reasons.push("Visual coordinate fallback is disabled for deterministic top-episode navigation.");
   }
   return { normalized, reasons, visualType };
 }

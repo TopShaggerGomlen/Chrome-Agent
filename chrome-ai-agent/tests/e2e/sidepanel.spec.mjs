@@ -92,6 +92,16 @@ test("a stopped workflow run is restored after the side panel reloads", async ({
   await expect(panel.locator("#workflowSummary")).toContainText("Current: record-redacted-001 (laboratory)");
 });
 
+test("a restart-required workflow cannot be resumed and offers a fresh start", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "restart-required" });
+  const panel = await openSidePanelPage(extensionContext);
+
+  await expect(panel.locator("#workflowSummary")).toContainText("Status: restart_required");
+  await expect(panel.locator("#workflowContinueBtn")).toBeHidden();
+  await expect(panel.locator("#workflowStartBtn")).toBeEnabled();
+  await expect(panel.locator("#workflowDeleteBtn")).toBeEnabled();
+});
+
 test("a restored stopped workflow actually resumes after reload", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "resume" });
   const target = await extensionContext.newPage();
@@ -298,6 +308,54 @@ test("Workflow Mode stop interrupts Patient List postcondition polling", async (
   expect((await readTestBackendState()).workflowPlanCompleted).toBe(2);
 });
 
+test("Workflow Mode opens EPR from the top Episode List row and reaches Active Problems", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "episode-navigation" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/episodes?urn=SYN-1001`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await target.waitForURL(/section=problems/, { timeout: 30000 });
+  await expect(target.locator("h2")).toHaveText("Active Problems");
+  await expect(panel.locator("#workflowStatus")).toContainText("Patient is ready for review", {
+    timeout: 30000
+  });
+  expect(await target.evaluate(() => sessionStorage.getItem("topEpisodeMenuClicks"))).toBe("1");
+  expect(await target.evaluate(() => sessionStorage.getItem("lowerEpisodeMenuClicks"))).toBeNull();
+  const state = await readTestBackendState();
+  expect(state.workflowPlanCompleted).toBe(3);
+  expect(state.workflowGoalOutcomeCalls).toBe(2);
+});
+
+test("Workflow Mode pauses without trying another episode when the top-row menu is unavailable", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "episode-navigation-menu-missing" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/episodes?urn=SYN-1001`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await expect(panel.locator("#workflowStatus")).toContainText(
+    "action menu for the top displayed episode was not observable",
+    { timeout: 10000 }
+  );
+  await expect(panel.locator("#workflowStatus")).toContainText("Attempt: 1/1");
+  expect(await target.evaluate(() => sessionStorage.getItem("topEpisodeMenuClicks"))).toBeNull();
+  expect(await target.evaluate(() => sessionStorage.getItem("lowerEpisodeMenuClicks"))).toBeNull();
+  const state = await readTestBackendState();
+  expect(state.workflowPlanCompleted).toBe(1);
+  expect(state.workflowGoalOutcomeCalls).toBe(1);
+});
+
 test("Workflow Mode verifies URN postconditions within the planned shadow root", async ({ extensionContext }) => {
   const panel = await openSidePanelPage(extensionContext);
   const results = await panel.evaluate(() => {
@@ -335,4 +393,92 @@ test("Workflow Mode verifies URN postconditions within the planned shadow root",
 
   expect(results.otherRoot.ok).toBe(false);
   expect(results.plannedRoot.ok).toBe(true);
+});
+
+test("Workflow Mode verifies the EPR menu and Active Problems destination semantically", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const results = await panel.evaluate(() => ({
+    missingEpr: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_epr_menu_observed" },
+      { title: "Episode List", elements: [] },
+      {}
+    ),
+    disabledEpr: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_epr_menu_observed", frameId: 0 },
+      {
+        title: "Episode List",
+        elements: [{
+          tag: "a",
+          role: "menuitem",
+          text: "EPR Link. Menu item in Main Menu.",
+          disabled: true
+        }]
+      },
+      {}
+    ),
+    enabledEpr: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_epr_menu_observed", frameId: 0 },
+      {
+        title: "Episode List",
+        elements: [{
+          tag: "a",
+          role: "menuitem",
+          ariaLabel: "EPR Link. Menu item in Main Menu.",
+          disabled: false
+        }]
+      },
+      {}
+    ),
+    otherFrameEpr: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_epr_menu_observed", frameId: 4 },
+      {
+        title: "Episode List",
+        elements: [{
+          frameId: 5,
+          tag: "a",
+          role: "menuitem",
+          ariaLabel: "EPR Link. Menu item in Main Menu.",
+          disabled: false
+        }]
+      },
+      {}
+    ),
+    wrongDestination: window.evaluateWorkflowPostcondition(
+      {
+        kind: "page_matches_contract",
+        contractId: "active_problems",
+        failureReasonCode: "trakcare_active_problems_not_opened"
+      },
+      { title: "Episode List", elements: [] },
+      {}
+    ),
+    activeProblems: window.evaluateWorkflowPostcondition(
+      {
+        kind: "page_matches_contract",
+        contractId: "active_problems",
+        failureReasonCode: "trakcare_active_problems_not_opened"
+      },
+      { title: "Active Problems", elements: [] },
+      {}
+    )
+  }));
+
+  expect(results.missingEpr).toEqual({
+    ok: false,
+    reasonCode: "trakcare_top_episode_menu_not_opened"
+  });
+  expect(results.disabledEpr).toEqual({
+    ok: false,
+    reasonCode: "trakcare_top_episode_epr_disabled"
+  });
+  expect(results.enabledEpr.ok).toBe(true);
+  expect(results.otherFrameEpr).toEqual({
+    ok: false,
+    reasonCode: "trakcare_top_episode_menu_not_opened"
+  });
+  expect(results.wrongDestination).toEqual({
+    ok: false,
+    reasonCode: "trakcare_active_problems_not_opened"
+  });
+  expect(results.activeProblems.ok).toBe(true);
 });

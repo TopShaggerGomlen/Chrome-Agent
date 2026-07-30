@@ -11,12 +11,33 @@ test("contract goal state starts first and later records at the correct Patient 
   workflows.ensureContractGoalState(first);
   workflows.ensureContractGoalState(later);
 
-  assert.equal(first.goalState.version, 2);
+  assert.equal(first.goalState.version, 3);
   assert.equal(workflows.currentContractGoal(first).id, "patient_search.enter_urn");
   assert.equal(workflows.currentContractGoal(later).id, "patient_search.return_to_search");
   assert.match(workflows.currentContractGoal(later).instruction, /Care Provider Review/i);
   assert.ok(first.goalState.goals.some(goal => goal.id === "medications.discharge_antibiotic"));
   assert.ok(first.goalState.goals.some(goal => goal.id === "review.prepare"));
+  assert.ok(first.goalState.goals.some(goal => goal.id === "chartbook.open_top_episode_menu"));
+  assert.ok(!first.goalState.goals.some(goal => goal.id === "chartbook.open_episode"));
+  assert.ok(!first.goalState.goals.some(goal => goal.id === "chartbook.open_encounter_record"));
+});
+
+test("contract-v2 goal state requires an explicit workflow restart", () => {
+  const record = {
+    id: "legacy",
+    goalState: {
+      version: 2,
+      currentGoalId: "chartbook.open_episode",
+      goals: [{ id: "chartbook.open_episode", status: "active" }]
+    }
+  };
+
+  assert.throws(
+    () => workflows.ensureContractGoalState(record),
+    error => error?.code === "WORKFLOW_RESTART_REQUIRED" &&
+      /restart/i.test(error.message)
+  );
+  assert.equal(record.goalState.version, 2);
 });
 
 test("completing a contract goal advances once and survives rehydration", () => {
@@ -108,8 +129,7 @@ test("field evidence completes only the active extraction goal", () => {
     "patient_search.enter_urn",
     "patient_search.find",
     "patient_search.open_patient",
-    "chartbook.open_episode",
-    "chartbook.open_encounter_record",
+    "chartbook.open_top_episode_menu",
     "chartbook.open_epr"
   ]) {
     workflows.completeContractGoal(record, goalId, { method: "test" });
@@ -134,7 +154,26 @@ test("recognized destination pages advance navigation goals without brittle sele
   assert.equal(workflows.reconcileContractGoalEvidence(record, {
     pageStateId: "episode_list"
   }), true);
-  assert.equal(workflows.currentContractGoal(record).id, "chartbook.open_episode");
+  assert.equal(workflows.currentContractGoal(record).id, "chartbook.open_top_episode_menu");
+});
+
+test("EPR observation alone cannot advance the top-row menu goal", () => {
+  const record = { id: "epr-menu", queueIndex: 0, phase: "queued" };
+  workflows.ensureContractGoalState(record);
+  for (const goalId of [
+    "patient_search.enter_urn",
+    "patient_search.find",
+    "patient_search.open_patient",
+  ]) {
+    workflows.completeContractGoal(record, goalId, { method: "test" });
+  }
+
+  assert.equal(workflows.reconcileContractGoalEvidence(record, {
+    pageStateId: "episode_list",
+    decisionGoalId: "chartbook.open_epr",
+    reasonCode: "trakcare_top_episode_epr_observed"
+  }), false);
+  assert.equal(workflows.currentContractGoal(record).id, "chartbook.open_top_episode_menu");
 });
 
 test("TrakCare page classification uses titles and structural evidence without generated ids", () => {

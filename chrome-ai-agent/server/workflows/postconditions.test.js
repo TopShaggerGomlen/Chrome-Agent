@@ -34,14 +34,29 @@ test("provider navigation gets a destination contract postcondition", () => {
     type: "click",
     selector: "#episode-menu",
     frameId: 2,
-    description: "Open the recent episode action menu"
+    description: "Open the action menu for the top displayed episode"
   }, page, {
-    id: "chartbook.open_episode",
-    completionPageStates: ["episode_registration"],
-    completionOnActionEffect: true
+    id: "chartbook.open_top_episode_menu",
+    completionPageStates: []
   });
-  assert.equal(menu.kind, "observation_changed");
-  assert.equal(menu.completesGoal, true);
+  assert.deepEqual(menu, {
+    kind: "trakcare_epr_menu_observed",
+    frameId: 2
+  });
+
+  const epr = planWorkflowPostcondition({
+    type: "visualClick",
+    description: "EPR in the opened top episode menu"
+  }, page, {
+    id: "chartbook.open_epr",
+    completionPageStates: ["active_problems"]
+  });
+  assert.deepEqual(epr, {
+    kind: "page_matches_any_contract",
+    contractIds: ["active_problems"],
+    titleTerms: [["Active Problems"]],
+    failureReasonCode: "trakcare_active_problems_not_opened"
+  });
 });
 
 test("provider typing and ordinary clicks require observable effects", () => {

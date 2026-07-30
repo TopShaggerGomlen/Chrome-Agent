@@ -1845,6 +1845,15 @@ function workflowPostconditionMessage(reasonCode) {
     trakcare_search_controls_not_observed: "Workflow paused: Patient Search controls were not observable.",
     trakcare_urn_state_unobserved: "Workflow paused: the URN field value could not be verified.",
     trakcare_find_control_not_observed: "Workflow paused: the Find control was not observable.",
+    trakcare_top_episode_row_not_observed: "Workflow paused: the top displayed Episode List row could not be identified.",
+    trakcare_top_episode_menu_not_observed: "Workflow paused: the action menu for the top displayed episode was not observable.",
+    trakcare_top_episode_menu_unscoped: "Workflow paused: the top episode row and action menu were not uniquely associated in one frame.",
+    trakcare_top_episode_menu_not_opened: "Workflow paused: the top episode action menu did not expose EPR.",
+    trakcare_top_episode_epr_not_observed: "Workflow paused: EPR was not present in the opened top episode menu.",
+    trakcare_top_episode_epr_disabled: "Workflow paused: EPR in the opened top episode menu was disabled.",
+    trakcare_top_episode_epr_unscoped: "Workflow paused: EPR could not be associated uniquely with the top episode menu.",
+    trakcare_active_problems_not_opened: "Workflow paused: selecting EPR did not open Active Problems.",
+    workflow_restart_required: "Workflow restart required: this run uses an older navigation contract.",
     trakcare_urn_value_not_applied: "Workflow paused: URN value did not apply after three verified attempts.",
     trakcare_patient_list_not_opened: "Workflow paused: Find did not open Patient List after three verified attempts.",
     workflow_scroll_position_unchanged: "Workflow paused: the selected scroll region did not move after three attempts.",
@@ -1862,13 +1871,24 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "unclassified";
   const actionType = step?.action?.type || "observation";
   const method = outcome?.method || (["visualClick", "visualType"].includes(actionType) ? "visual" : "dom");
+  const immediatePause = [
+    "trakcare_top_episode_row_not_observed",
+    "trakcare_top_episode_menu_not_observed",
+    "trakcare_top_episode_menu_unscoped",
+    "trakcare_top_episode_menu_not_opened",
+    "trakcare_top_episode_epr_not_observed",
+    "trakcare_top_episode_epr_disabled",
+    "trakcare_top_episode_epr_unscoped",
+    "trakcare_active_problems_not_opened",
+    "workflow_restart_required"
+  ].includes(outcome?.reasonCode || step?.reasonCode);
   return [
     workflowPostconditionMessage(outcome?.reasonCode || step?.reasonCode),
     `Goal: ${step?.goal || record?.goalState?.currentGoalId || "unknown"}.`,
     `Page state: ${pageState}.`,
     `Action/method: ${actionType}/${method}.`,
     `Postcondition: ${step?.postcondition?.kind || "none"}.`,
-    `Attempt: ${attempt}/3.`,
+    `Attempt: ${attempt}/${immediatePause ? 1 : 3}.`,
     `Reason: ${outcome?.reasonCode || step?.reasonCode || "unknown"}.`,
     ...(step?.correlationId ? [`Correlation: ${step.correlationId}.`] : [])
   ].join(" ");
@@ -1887,10 +1907,44 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
       ? { ok: true, reasonCode: "" }
       : { ok: false, reasonCode: "trakcare_urn_value_not_applied" };
   }
-  if (postcondition.kind === "page_matches_contract" && postcondition.contractId === "patient_list") {
-    return String(snapshot?.title || "").includes("Patient List")
+  if (postcondition.kind === "trakcare_epr_menu_observed") {
+    const epr = (snapshot?.elements || []).find(element => {
+      if (Number(element?.frameId || 0) !== Number(postcondition.frameId || 0)) return false;
+      const role = String(element?.role || "").toLowerCase();
+      const tag = String(element?.tag || "").toLowerCase();
+      const supported = ["button", "link", "menuitem"].includes(role) ||
+        ["a", "button", "input"].includes(tag);
+      const semanticValues = [
+        element?.ariaLabel,
+        element?.label,
+        element?.text,
+        element?.valueText,
+        element?.name
+      ].map(value => String(value || "").replace(/\s+/g, " ").trim()).filter(Boolean);
+      return supported && semanticValues.some(value => /^epr(?:\s+link)?(?:[.\s]|$)/i.test(value));
+    });
+    if (!epr) return { ok: false, reasonCode: "trakcare_top_episode_menu_not_opened" };
+    return epr.disabled
+      ? { ok: false, reasonCode: "trakcare_top_episode_epr_disabled" }
+      : { ok: true, reasonCode: "" };
+  }
+  if (postcondition.kind === "page_matches_contract") {
+    const expectedTitle = {
+      patient_list: "patient list",
+      active_problems: "active problems"
+    }[postcondition.contractId];
+    const matched = expectedTitle && [
+      snapshot?.title,
+      snapshot?.text,
+      ...(snapshot?.chunks || []).map(chunk => chunk?.text)
+    ].filter(Boolean).join(" ").toLowerCase().includes(expectedTitle);
+    const failureReasonCode = postcondition.failureReasonCode ||
+      (postcondition.contractId === "patient_list"
+        ? "trakcare_patient_list_not_opened"
+        : "workflow_destination_not_opened");
+    return matched
       ? { ok: true, reasonCode: "" }
-      : { ok: false, reasonCode: "trakcare_patient_list_not_opened" };
+      : { ok: false, reasonCode: failureReasonCode };
   }
   if (postcondition.kind === "scroll_position_changed") {
     const expectedShadowPath = Array.isArray(postcondition.shadowPath) ? postcondition.shadowPath : [];
@@ -1939,7 +1993,10 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
       group.every(term => observedText.includes(String(term || "").toLowerCase())));
     return matched
       ? { ok: true, reasonCode: "" }
-      : { ok: false, reasonCode: "workflow_destination_not_opened" };
+      : {
+        ok: false,
+        reasonCode: postcondition.failureReasonCode || "workflow_destination_not_opened"
+      };
   }
   if (postcondition.kind === "observation_changed") {
     return workflowObservationFingerprint(snapshot) !== String(postcondition.previousFingerprint || "")
@@ -2333,6 +2390,16 @@ async function runWorkflowLoop() {
   renderWorkflowRun();
   let noProgress = 0;
   const failedPostconditions = new Map();
+  const immediatePauseReasons = new Set([
+    "trakcare_top_episode_row_not_observed",
+    "trakcare_top_episode_menu_not_observed",
+    "trakcare_top_episode_menu_unscoped",
+    "trakcare_top_episode_menu_not_opened",
+    "trakcare_top_episode_epr_not_observed",
+    "trakcare_top_episode_epr_disabled",
+    "trakcare_top_episode_epr_unscoped",
+    "trakcare_active_problems_not_opened"
+  ]);
   let lastRecord = null;
   let lastStep = null;
 
@@ -2432,7 +2499,7 @@ async function runWorkflowLoop() {
           failedPostconditions.set(goal, failures);
           const details = workflowFailureDetails(record, step, actionOutcome, failures);
           addCollectionLog(details);
-          if (failures >= 3) {
+          if (immediatePauseReasons.has(actionOutcome.reasonCode) || failures >= 3) {
             setWorkflowStatus(details, "danger");
             return;
           }
@@ -2472,7 +2539,13 @@ async function runWorkflowLoop() {
       }
     }
   } catch (error) {
-    if (error.name === "AbortError") {
+    if (error.code === "WORKFLOW_RESTART_REQUIRED") {
+      workflowRun = error.run || {
+        ...workflowRun,
+        status: "restart_required"
+      };
+      setWorkflowStatus(workflowPostconditionMessage("workflow_restart_required"), "danger");
+    } else if (error.name === "AbortError") {
       setWorkflowStatus("Workflow stopped.", "danger");
     } else {
       const errorOutcome = {
@@ -3217,6 +3290,7 @@ async function postJson(url, body, options = {}) {
     error.code = data.code || `HTTP_${res.status}`;
     error.status = res.status;
     error.correlationId = data.correlationId || "";
+    error.run = data.run || null;
     throw error;
   }
 
@@ -3666,9 +3740,16 @@ if (clearHistoryBtn) {
 async function loadResumableWorkflowRun() {
   try {
     const data = await getJson(`${API_BASE}/workflow-runs`);
-    const candidate = (data.runs || []).find(run => ["active", "awaiting_first_review", "stopped"].includes(run.status));
+    const candidate = (data.runs || []).find(run =>
+      ["active", "awaiting_first_review", "stopped", "restart_required"].includes(run.status)
+    );
     if (!candidate) return;
     workflowRun = await getJson(`${API_BASE}/workflow-runs/${encodeURIComponent(candidate.id)}`);
+    if ((workflowRun.records || []).some(record =>
+      record?.goalState && Number(record.goalState.version) !== 3
+    )) {
+      workflowRun = { ...workflowRun, status: "restart_required" };
+    }
     if (workflowRun.workbookId && !workbookStateData) {
       const alias = workflowRun.pathAlias || workflowRun.workbookAlias || workflowRun.metadata?.pathAlias;
       if (alias && workbookAliasInput) {
@@ -3676,7 +3757,12 @@ async function loadResumableWorkflowRun() {
         try { await openWorkbook(); } catch (_) { /* restoration remains available even if workbook is offline */ }
       }
     }
-    setWorkflowStatus(`Restored local workflow run ${workflowRun.id}.`, "success");
+    setWorkflowStatus(
+      workflowRun.status === "restart_required"
+        ? workflowPostconditionMessage("workflow_restart_required")
+        : `Restored local workflow run ${workflowRun.id}.`,
+      workflowRun.status === "restart_required" ? "danger" : "success"
+    );
     renderWorkflowRun();
   } catch (error) {
     // Workflow restoration is optional; normal browsing remains available.

@@ -17,7 +17,7 @@ const PHASE_FIELDS = Object.freeze({
 
 export const TRAKCARE_PHASE_HINTS = Object.freeze({
   patient_search: "Open Patient Episode Search, locate the semantic URN field, type only {{URN}}, run Find, open the matching list result, then continue through Episode List.",
-  chartbook: "From Episode List, open Encounter Record and then EPR/Chartbook using observed read-only controls.",
+  chartbook: "From Episode List, open the action menu for the top displayed row only, choose its visible enabled EPR control, and verify Active Problems. Pause instead of trying another row.",
   comorbidities: "Read Active Problems and Anaesthesia Clearance comments. Capture evidence; do not infer diagnoses.",
   laboratory: "Use Lab Results with targeted searches for A1c, urine culture, urine examination, and creatinine. Keep collection/result dates as evidence.",
   radiology: "Open the closest pre-op CT KUB report. Use the separate viewer only for report reading and return to the EMR afterwards.",

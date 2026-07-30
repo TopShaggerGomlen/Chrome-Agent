@@ -33,3 +33,45 @@ test("visual URN typing is allowed only under the complete narrow policy", () =>
   assert.ok(validateVisualWorkflowAction(allowed, visualContext, { ...options, phase: "laboratory" }).reasons.length);
   assert.ok(validateVisualWorkflowAction({ ...allowed, captureId: "wrong" }, visualContext, options).reasons.length);
 });
+
+test("chartbook top-row navigation rejects unbound visual coordinates", () => {
+  const visualClick = {
+    type: "visualClick",
+    description: "Action menu for the top displayed episode",
+    x: 1100,
+    y: 160,
+    coordinateSpace: "document-css-px",
+    captureId: "capture-1"
+  };
+  const chartbookOptions = {
+    profile: { adapterId: "trakcare-chartbook" },
+    phase: "chartbook",
+    provider: "openai_signin_codex",
+    goalId: "chartbook.open_top_episode_menu"
+  };
+
+  assert.ok(validateVisualWorkflowAction(
+    visualClick,
+    visualContext,
+    chartbookOptions
+  ).reasons.some(reason => /disabled/i.test(reason)));
+  assert.ok(validateVisualWorkflowAction({
+    ...visualClick,
+    description: "Action menu for another episode"
+  }, visualContext, chartbookOptions).reasons.length);
+
+  assert.ok(validateVisualWorkflowAction({
+    ...visualClick,
+    description: "EPR in the opened top episode menu"
+  }, visualContext, {
+    ...chartbookOptions,
+    goalId: "chartbook.open_epr"
+  }).reasons.some(reason => /disabled/i.test(reason)));
+  assert.ok(validateVisualWorkflowAction({
+    ...visualClick,
+    description: "Encounter Record"
+  }, visualContext, {
+    ...chartbookOptions,
+    goalId: "chartbook.open_epr"
+  }).reasons.length);
+});

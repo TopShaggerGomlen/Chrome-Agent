@@ -21,6 +21,7 @@ import {
   validateUrolithiasisRecord,
   assessUrolithiasisReview,
   ensureContractGoalState,
+  CONTRACT_GOAL_VERSION,
   recordContractGoalOutcome,
   currentContractGoal,
   reconcileContractGoalEvidence,
@@ -1336,6 +1337,24 @@ function validateCollectionActions(actions, page) {
   return { validActions, blockedActions };
 }
 
+function workflowRunNeedsRestart(run) {
+  return (run?.records || []).some(record =>
+    record?.goalState?.version !== CONTRACT_GOAL_VERSION
+  );
+}
+
+function markWorkflowRunRestartRequired(run) {
+  if (run.status !== "restart_required") {
+    run.audit = [...(run.audit || []), {
+      at: nowIso(),
+      type: "workflow_restart_required",
+      requiredGoalVersion: CONTRACT_GOAL_VERSION
+    }];
+  }
+  run.status = "restart_required";
+  return run;
+}
+
 function validateWorkflowAction(action, page, visualContext, options = {}) {
   if (!action) return { validActions: [], blockedActions: [] };
   if (!["visualClick", "visualType"].includes(action.type)) {
@@ -2078,7 +2097,7 @@ app.post("/workflow-runs", async (req, res) => {
         cloudConsentKey: consent.key,
         cloudConsentSaved: consent.saved,
         dataClassification: profile.dataClassification,
-        workflowEngine: "contract-v2",
+        workflowEngine: "contract-v3",
         ...workbookMeta
       }
     });
@@ -2125,6 +2144,14 @@ app.post("/workflow-runs/:runId/stop", async (req, res) => {
 app.post("/workflow-runs/:runId/continue", async (req, res) => {
   try {
     const run = await workflowStore.load(req.params.runId);
+    if (workflowRunNeedsRestart(run)) {
+      const saved = await workflowStore.save(markWorkflowRunRestartRequired(run));
+      return res.status(409).json({
+        error: "This workflow uses an older navigation contract and must be restarted.",
+        code: "WORKFLOW_RESTART_REQUIRED",
+        run: workflowRunPayload(saved)
+      });
+    }
     const firstRecord = run.records?.[0];
     if (!firstRecord || (!run.metadata?.firstRecordApproved && (!["review", "complete"].includes(firstRecord.phase) || !assessUrolithiasisReview(firstRecord).reviewReady))) {
       return res.status(409).json({ error: "The first patient is not ready for review." });
@@ -2226,6 +2253,16 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     const run = await workflowStore.load(req.params.runId);
     if (run.status === "stopped") throw new Error("This workflow run has been stopped.");
     if (run.status === "awaiting_first_review") throw new Error("Approve the first completed record before continuing.");
+    if (workflowRunNeedsRestart(run)) {
+      const saved = await workflowStore.save(markWorkflowRunRestartRequired(run));
+      res.status(409).json({
+        error: "This workflow uses an older navigation contract and must be restarted.",
+        code: "WORKFLOW_RESTART_REQUIRED",
+        correlationId: requestCorrelationId,
+        run: workflowRunPayload(saved)
+      });
+      return;
+    }
 
     const record = workflowRecord(run, req.params.recordId);
     const profile = workflowProfile(run.profileId);
@@ -2296,9 +2333,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       return;
     }
     const useDeterministicDecision = deterministicDecision &&
-      (!requestedVisualContext ||
-        deterministicDecision.kind !== "blocked" ||
-        deterministicDecision.allowVisualFallback === false);
+      (!requestedVisualContext || deterministicDecision.allowVisualFallback === false);
     if (useDeterministicDecision) {
       const proposedAction = deterministicDecision.action || null;
       const actionValidation = validateWorkflowAction(proposedAction, page, null, {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
 import { createServer as createHttpServer } from "node:http";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -57,6 +57,7 @@ async function startServer() {
   return {
     baseUrl: `http://127.0.0.1:${port}`,
     pairingCode,
+    workflowRunsDir: path.join(tempDir, "workflow-runs"),
     async close() {
       child.kill();
       await new Promise(resolve => child.once("exit", resolve));
@@ -248,8 +249,8 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
         queue: "SYN-1001,2026-01-10,deterministic-search"
       })
     }).then(response => response.json());
-    assert.equal(run.metadata.workflowEngine, "contract-v2");
-    assert.equal(run.records[0].goalState.version, 2);
+    assert.equal(run.metadata.workflowEngine, "contract-v3");
+    assert.equal(run.records[0].goalState.version, 3);
     assert.equal(run.records[0].goalState.currentGoalId, "patient_search.enter_urn");
 
     const patientSearchContext = value => ({
@@ -391,6 +392,202 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
     assert.equal(visualMismatchStep.reasonCode, "trakcare_urn_mismatch");
     assert.equal(visualMismatchStep.allowVisualFallback, false);
     assert.equal(fakeOllama.requestCount(), 0);
+
+    for (const [goalId, pageStateId, postcondition] of [
+      ["patient_search.find", "patient_list", "page_matches_contract"],
+      ["patient_search.open_patient", "episode_list", "page_matches_contract"]
+    ]) {
+      const goalResponse = await fetch(
+        `${server.baseUrl}/workflow-runs/${run.id}/records/deterministic-search/goals/${goalId}/outcome`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            status: "verified",
+            method: "dom",
+            pageStateId,
+            postcondition
+          })
+        }
+      );
+      assert.equal(goalResponse.status, 200);
+    }
+
+    const episodeElements = includeEpr => [
+      {
+        frameId: 4,
+        selector: "#later-row-menu",
+        shadowPath: [],
+        tag: "button",
+        role: "button",
+        type: "button",
+        ariaLabel: "Episode List Action Menu Row 3"
+      },
+      {
+        frameId: 4,
+        selector: "#top-row-menu",
+        shadowPath: [],
+        tag: "button",
+        role: "button",
+        type: "button",
+        ariaLabel: "Episode List Action Menu Row 2"
+      },
+      ...(includeEpr ? [{
+        frameId: 4,
+        selector: "#top-epr",
+        shadowPath: [],
+        tag: "a",
+        role: "menuitem",
+        type: "",
+        ariaLabel: "EPR Link. Menu item in Main Menu."
+      }] : [])
+    ];
+    const planEpisode = includeEpr => fetch(
+      `${server.baseUrl}/workflow-runs/${run.id}/records/deterministic-search/plan`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          context: {
+            fullPage: {
+              title: "Episode List: synthetic",
+              url: "https://fixture.invalid/episode-list",
+              elements: episodeElements(includeEpr),
+              formValues: [],
+              chunks: []
+            }
+          }
+        })
+      }
+    );
+
+    const menuResponse = await planEpisode(false);
+    assert.equal(menuResponse.status, 200);
+    const menuStep = await menuResponse.json();
+    assert.equal(menuStep.planningMode, "deterministic");
+    assert.equal(menuStep.goal, "chartbook.open_top_episode_menu");
+    assert.equal(menuStep.action.selector, "#top-row-menu");
+    assert.deepEqual(menuStep.postcondition, {
+      kind: "trakcare_epr_menu_observed",
+      frameId: 4
+    });
+    assert.equal(menuStep.allowVisualFallback, false);
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    const menuOutcome = await fetch(
+      `${server.baseUrl}/workflow-runs/${run.id}/records/deterministic-search/goals/chartbook.open_top_episode_menu/outcome`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          status: "verified",
+          method: "dom",
+          pageStateId: "episode_list",
+          postcondition: "trakcare_epr_menu_observed"
+        })
+      }
+    );
+    assert.equal(menuOutcome.status, 200);
+
+    const eprResponse = await planEpisode(true);
+    assert.equal(eprResponse.status, 200);
+    const eprStep = await eprResponse.json();
+    assert.equal(eprStep.goal, "chartbook.open_epr");
+    assert.equal(eprStep.action.selector, "#top-epr");
+    assert.equal(eprStep.postcondition.contractId, "active_problems");
+    assert.equal(eprStep.allowVisualFallback, false);
+    assert.equal(eprStep.run.records[0].goalState.currentGoalId, "chartbook.open_epr");
+    assert.equal(fakeOllama.requestCount(), 0);
+  } finally {
+    await fakeOllama.close();
+    await server.close();
+  }
+});
+
+test("planning a contract-v2 run marks it restart-required without migration", async () => {
+  const server = await startServer();
+  const fakeOllama = await startFakeOllama();
+  try {
+    const pairResponse = await fetch(`${server.baseUrl}/pair`, {
+      method: "POST",
+      headers: { Origin: extensionOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ extensionId, pairingCode: server.pairingCode })
+    });
+    const { backendToken } = await pairResponse.json();
+    const headers = {
+      Origin: extensionOrigin,
+      Authorization: `Bearer ${backendToken}`,
+      "Content-Type": "application/json"
+    };
+    await fetch(`${server.baseUrl}/settings`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "gpt_oss_20b_ollama",
+        baseUrl: fakeOllama.baseUrl,
+        model: "fake-local-model"
+      })
+    });
+    const run = await fetch(`${server.baseUrl}/workflow-runs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        profileId: "urolithiasis-v3",
+        provider: "gpt_oss_20b_ollama",
+        queue: "SYN-1001,2026-01-10,legacy-contract"
+      })
+    }).then(response => response.json());
+
+    const runPath = path.join(server.workflowRunsDir, `${run.id}.json`);
+    const persisted = JSON.parse(await readFile(runPath, "utf8"));
+    persisted.records[0].goalState.version = 2;
+    persisted.records[0].goalState.currentGoalId = "chartbook.open_episode";
+    persisted.records[0].goalState.goals = [{
+      id: "chartbook.open_episode",
+      phase: "chartbook",
+      status: "active"
+    }];
+    await writeFile(runPath, `${JSON.stringify(persisted, null, 2)}\n`);
+
+    const response = await fetch(
+      `${server.baseUrl}/workflow-runs/${run.id}/records/legacy-contract/plan`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          context: {
+            fullPage: {
+              title: "Episode List",
+              url: "https://fixture.invalid/episode-list",
+              elements: [],
+              formValues: [],
+              chunks: []
+            }
+          }
+        })
+      }
+    );
+    assert.equal(response.status, 409);
+    const body = await response.json();
+    assert.equal(body.code, "WORKFLOW_RESTART_REQUIRED");
+    assert.equal(body.run.status, "restart_required");
+    assert.equal(body.run.records[0].goalState.version, 2);
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    const reloaded = await fetch(`${server.baseUrl}/workflow-runs/${run.id}`, {
+      headers
+    }).then(result => result.json());
+    assert.equal(reloaded.status, "restart_required");
+    assert.equal(reloaded.records[0].goalState.currentGoalId, "chartbook.open_episode");
+
+    const continueResponse = await fetch(
+      `${server.baseUrl}/workflow-runs/${run.id}/continue`,
+      { method: "POST", headers, body: "{}" }
+    );
+    assert.equal(continueResponse.status, 409);
+    const continueBody = await continueResponse.json();
+    assert.equal(continueBody.code, "WORKFLOW_RESTART_REQUIRED");
+    assert.equal(continueBody.run.status, "restart_required");
   } finally {
     await fakeOllama.close();
     await server.close();
