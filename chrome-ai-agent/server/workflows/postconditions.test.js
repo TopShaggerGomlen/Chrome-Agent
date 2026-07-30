@@ -125,3 +125,25 @@ test("Operative Forms navigation requires its page contract with a specific fail
     failureReasonCode: "trakcare_operative_forms_not_observed"
   });
 });
+
+test("an unrelated Anaesthesia Comments click is not mislabeled as Operations expansion", () => {
+  const currentOperationPage = {
+    ...page,
+    title: "Current Operation"
+  };
+  const postcondition = planWorkflowPostcondition({
+    type: "click",
+    selector: "#current-operation-row",
+    frameId: 4,
+    description: "Open the current operation record"
+  }, currentOperationPage, {
+    id: "comorbidities.anaesthesia_comments",
+    exploration: { operativeForms: { operationsExpanded: false } }
+  });
+
+  assert.equal(postcondition.kind, "observation_changed");
+  assert.equal(
+    postcondition.previousFingerprint,
+    workflowObservationFingerprint(currentOperationPage)
+  );
+});

@@ -225,13 +225,20 @@ function eprAction(element) {
 }
 
 const OPERATIONS_ACCESSIBLE_NAME = "operations has data. press enter to expand sub menus";
-const OPERATIVE_FORMS_ACCESSIBLE_NAME = "operative forms has data loading";
+const OPERATIVE_FORMS_ACCESSIBLE_NAMES = Object.freeze([
+  "operative forms has data loading",
+  "operative forms has data",
+  "operative forms selected has data"
+]);
 
 function patientSummaryObserved(page) {
   return /\bpatient\s+summary\b/.test(normalized([page?.title, page?.text].join(" ")));
 }
 
-function exactVisibleAccessibleControls(elements, accessibleName) {
+function exactVisibleAccessibleControls(elements, accessibleNames) {
+  const expectedNames = new Set(
+    (Array.isArray(accessibleNames) ? accessibleNames : [accessibleNames]).map(normalized)
+  );
   return (elements || []).filter(element => {
     const accessibleValues = [
       element?.ariaLabel,
@@ -240,7 +247,7 @@ function exactVisibleAccessibleControls(elements, accessibleName) {
       element?.valueText,
     ].map(normalized);
     return element?.visible !== false && element?.enabled !== false && !element?.disabled &&
-      accessibleValues.includes(accessibleName);
+      accessibleValues.some(value => expectedNames.has(value));
   });
 }
 
@@ -248,8 +255,13 @@ function operativeFormsState(record) {
   const goal = currentContractGoal(record);
   if (goal?.id !== "comorbidities.anaesthesia_comments") return null;
   goal.exploration = goal.exploration && typeof goal.exploration === "object" ? goal.exploration : {};
+  const current = goal.exploration.operativeForms;
+  const suppliedFrameId = Number(current?.operationsFrameId);
   goal.exploration.operativeForms = {
-    operationsExpanded: Boolean(goal.exploration.operativeForms?.operationsExpanded)
+    operationsExpanded: Boolean(current?.operationsExpanded),
+    operationsFrameId: Number.isSafeInteger(suppliedFrameId) && suppliedFrameId >= 0
+      ? suppliedFrameId
+      : null
   };
   return { goal, state: goal.exploration.operativeForms };
 }
@@ -291,14 +303,22 @@ function blocked(goal, reasonCode, allowVisualFallback) {
 export function planTrakCareNavigation({ record, page } = {}) {
   const pageStateId = classifyTrakCarePage(page)?.id || "";
   const operativeForms = operativeFormsState(record);
-  if (operativeForms && pageStateId === "active_problems" && patientSummaryObserved(page)) {
+  const canRouteOperativeForms = operativeForms && (
+    (pageStateId === "active_problems" && patientSummaryObserved(page)) ||
+    (pageStateId === "current_operation" && operativeForms.state.operationsExpanded)
+  );
+  if (canRouteOperativeForms) {
     const { goal, state } = operativeForms;
-    const operativeFormsControls = exactVisibleAccessibleControls(
+    const observedOperativeFormsControls = exactVisibleAccessibleControls(
       page?.elements,
-      OPERATIVE_FORMS_ACCESSIBLE_NAME
+      OPERATIVE_FORMS_ACCESSIBLE_NAMES
     );
-    if (operativeFormsControls.length === 1) {
-      return operativeFormsAction(goal, operativeFormsControls[0]);
+    const operativeFormsInExpandedFrame = !state.operationsExpanded || (
+      state.operationsFrameId !== null &&
+      Number(observedOperativeFormsControls[0]?.frameId || 0) === state.operationsFrameId
+    );
+    if (observedOperativeFormsControls.length === 1 && operativeFormsInExpandedFrame) {
+      return operativeFormsAction(goal, observedOperativeFormsControls[0]);
     }
     if (state.operationsExpanded) {
       return blocked(goal.id, "trakcare_operative_forms_not_observed", false);

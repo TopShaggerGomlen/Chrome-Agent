@@ -883,7 +883,8 @@ test("Active Problems extracts before deterministic pagination and completes onl
         status: "verified",
         method: "dom",
         pageStateId: "active_problems",
-        postcondition: "trakcare_operative_forms_control_observed"
+        postcondition: "trakcare_operative_forms_control_observed",
+        frameId: 4
       })
     });
     assert.equal(operationsOutcomeResponse.status, 200);

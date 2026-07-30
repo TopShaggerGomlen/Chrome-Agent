@@ -1722,7 +1722,11 @@ function workflowObservationFingerprint(page) {
 
 const ACTIVE_PROBLEMS_NEXT_LABEL = "active problems next page";
 const ACTIVE_PROBLEMS_PREVIOUS_LABEL = "active problems previous page";
-const OPERATIVE_FORMS_ACCESSIBLE_NAME = "operative forms has data loading";
+const OPERATIVE_FORMS_ACCESSIBLE_NAMES = new Set([
+  "operative forms has data loading",
+  "operative forms has data",
+  "operative forms selected has data"
+]);
 
 function activeProblemsNormalized(value) {
   return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -1747,7 +1751,7 @@ function exactOperativeFormsControls(snapshot) {
       element?.valueText
     ].map(activeProblemsNormalized);
     return element?.visible !== false && element?.enabled !== false && !element?.disabled &&
-      accessibleValues.includes(OPERATIVE_FORMS_ACCESSIBLE_NAME);
+      accessibleValues.some(value => OPERATIVE_FORMS_ACCESSIBLE_NAMES.has(value));
   });
 }
 
@@ -1870,10 +1874,26 @@ function acceptWorkflowContext(request, response) {
 
 function shrinkWorkflowSnapshot(snapshot) {
   const trim = (value, max) => typeof value === "string" ? value.slice(0, max) : value;
+  const elements = snapshot?.elements || [];
+  const prioritizedElements = elements
+    .map((element, index) => {
+      const values = activeProblemsSemanticValues(element);
+      let priority = 4;
+      if (values.includes(ACTIVE_PROBLEMS_NEXT_LABEL)) priority = 0;
+      else if (values.includes(ACTIVE_PROBLEMS_PREVIOUS_LABEL)) priority = 1;
+      else if (values.some(value => OPERATIVE_FORMS_ACCESSIBLE_NAMES.has(value))) priority = 2;
+      else if (values.some(value =>
+          value.includes("operations") &&
+          (value.includes("expand sub menus") || value.includes("collapse sub menus"))
+      )) priority = 3;
+      return { element, index, priority };
+    })
+    .sort((left, right) => left.priority - right.priority || left.index - right.index)
+    .map(item => item.element);
   return {
     ...snapshot,
     chunks: (snapshot?.chunks || []).slice(0, 4).map(chunk => ({ ...chunk, text: trim(chunk.text, 1000) })),
-    elements: (snapshot?.elements || []).slice(0, 40).map(element => ({
+    elements: prioritizedElements.slice(0, 40).map(element => ({
       ...element,
       text: trim(element.text, 240),
       label: trim(element.label, 240),
@@ -2530,8 +2550,16 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
   }
 }
 
+function workflowOutcomeRequiresPersistence(step, outcome) {
+  if (outcome?.status === "failed" || step?.completesGoal === true) return true;
+  return outcome?.status === "verified" && [
+    "active_problems_page_advanced",
+    "trakcare_operative_forms_control_observed"
+  ].includes(String(step?.postcondition?.kind || ""));
+}
+
 async function persistWorkflowGoalOutcome(record, step, outcome, method = "dom") {
-  if (step?.completesGoal !== true && outcome?.status !== "failed") return;
+  if (!workflowOutcomeRequiresPersistence(step, outcome)) return;
   const goalId = String(step?.goal || "");
   if (!goalId || !workflowRun?.id || !record?.id) return;
   const response = await postJson(
@@ -2543,6 +2571,7 @@ async function persistWorkflowGoalOutcome(record, step, outcome, method = "dom")
       pageStateId: step?.pageState?.id ||
         (step?.postcondition?.kind === "page_matches_contract" ? step.postcondition.contractId : ""),
       postcondition: step?.postcondition?.kind || "",
+      frameId: Number(step?.postcondition?.frameId || 0),
       actionType: step?.action?.type || "",
       planningMode: step?.planningMode || "",
       correlationId: step?.correlationId || "",

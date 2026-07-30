@@ -166,7 +166,8 @@ test("verified Operative Forms navigation preserves Anaesthesia Comments until f
       status: "verified",
       method: "dom",
       pageStateId,
-      postcondition
+      postcondition,
+      frameId: 4
     });
     assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
     assert.equal(workflows.currentContractGoal(record).lastOutcome.status, "verified");
@@ -174,6 +175,10 @@ test("verified Operative Forms navigation preserves Anaesthesia Comments until f
       assert.equal(
         workflows.currentContractGoal(record).exploration.operativeForms.operationsExpanded,
         true
+      );
+      assert.equal(
+        workflows.currentContractGoal(record).exploration.operativeForms.operationsFrameId,
+        4
       );
     }
   }

@@ -442,7 +442,14 @@ test("Workflow Mode waits ten seconds after EPR and never repeats an expanded Op
         "trakcare_operative_forms_not_observed"
       ),
       forceFullAfterEpr: window.workflowPostconditionRequiresFreshContext(epr),
-      forceFullAfterOperations: window.workflowPostconditionRequiresFreshContext(operations)
+      forceFullAfterOperations: window.workflowPostconditionRequiresFreshContext(operations),
+      persistVerifiedOperationsExpansion: window.workflowOutcomeRequiresPersistence(
+        {
+          completesGoal: false,
+          postcondition: operations
+        },
+        { status: "verified" }
+      )
     };
   });
 
@@ -452,8 +459,39 @@ test("Workflow Mode waits ten seconds after EPR and never repeats an expanded Op
     operationsCdpFallback: false,
     operationsTimeoutReason: "trakcare_operative_forms_submenu_load_timeout",
     forceFullAfterEpr: true,
-    forceFullAfterOperations: true
+    forceFullAfterOperations: true,
+    persistVerifiedOperationsExpansion: true
   });
+});
+
+test("Workflow Mode preserves a late Active Problems Next control when shrinking context", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const result = await panel.evaluate(() => {
+    const elements = Array.from({ length: 44 }, (_, index) => ({
+      frameId: 0,
+      selector: `#control-${index}`,
+      ariaLabel: `Operations Has Data. Press Enter to Expand Sub Menus`
+    }));
+    elements[43] = {
+      frameId: 0,
+      selector: "#PAProblem_List_0-misc-nextPage",
+      ariaLabel: "Active Problems Next Page"
+    };
+
+    const shrunk = window.shrinkWorkflowSnapshot({
+      title: "Active Problems",
+      elements,
+      chunks: [],
+      formValues: []
+    });
+    return {
+      elementCount: shrunk.elements.length,
+      selectors: shrunk.elements.map(element => element.selector)
+    };
+  });
+
+  expect(result.elementCount).toBe(40);
+  expect(result.selectors).toContain("#PAProblem_List_0-misc-nextPage");
 });
 
 for (const { scenario, variant, diagnostic, nextClicks } of [
@@ -626,7 +664,7 @@ test("Workflow Mode verifies the EPR menu and Active Problems destination semant
   expect(results.activeProblems.ok).toBe(true);
 });
 
-test("Workflow Mode verifies exact frame-scoped Operative Forms routing postconditions", async ({ extensionContext }) => {
+test("Workflow Mode verifies semantic frame-scoped Operative Forms routing postconditions", async ({ extensionContext }) => {
   const panel = await openSidePanelPage(extensionContext);
   const results = await panel.evaluate(() => ({
     missingOperativeForms: window.evaluateWorkflowPostcondition(
@@ -693,6 +731,38 @@ test("Workflow Mode verifies exact frame-scoped Operative Forms routing postcond
       },
       {}
     ),
+    readyOperativeForms: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_operative_forms_control_observed", frameId: 4 },
+      {
+        title: "Current Operation",
+        elements: [{
+          frameId: 4,
+          tag: "div",
+          role: "button",
+          ariaLabel: "Operative Forms Has Data",
+          visible: true,
+          enabled: true,
+          disabled: false
+        }]
+      },
+      {}
+    ),
+    selectedOperativeForms: window.evaluateWorkflowPostcondition(
+      { kind: "trakcare_operative_forms_control_observed", frameId: 4 },
+      {
+        title: "Operative Forms [All]",
+        elements: [{
+          frameId: 4,
+          tag: "div",
+          role: "button",
+          ariaLabel: "Operative Forms Selected Has Data",
+          visible: true,
+          enabled: true,
+          disabled: false
+        }]
+      },
+      {}
+    ),
     wrongOperativeFormsDestination: window.evaluateWorkflowPostcondition(
       {
         kind: "page_matches_contract",
@@ -726,6 +796,8 @@ test("Workflow Mode verifies exact frame-scoped Operative Forms routing postcond
     reasonCode: "trakcare_operative_forms_not_observed"
   });
   expect(results.observedOperativeForms).toEqual({ ok: true, reasonCode: "" });
+  expect(results.readyOperativeForms).toEqual({ ok: true, reasonCode: "" });
+  expect(results.selectedOperativeForms).toEqual({ ok: true, reasonCode: "" });
   expect(results.wrongOperativeFormsDestination).toEqual({
     ok: false,
     reasonCode: "trakcare_operative_forms_not_observed"

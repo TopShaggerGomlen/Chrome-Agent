@@ -2225,6 +2225,7 @@ app.post("/workflow-runs/:runId/records/:recordId/goals/:goalId/outcome", async 
       reasonCode: req.body?.reasonCode,
       pageStateId: req.body?.pageStateId,
       postcondition: req.body?.postcondition,
+      frameId: req.body?.frameId,
       actionType: req.body?.actionType,
       planningMode: req.body?.planningMode,
       correlationId: req.body?.correlationId,

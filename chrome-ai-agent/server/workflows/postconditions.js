@@ -77,7 +77,16 @@ export function planWorkflowPostcondition(action, page, goal) {
     };
   }
   if (clickAction && goal?.id === "comorbidities.anaesthesia_comments") {
-    if (goal?.exploration?.operativeForms?.operationsExpanded) {
+    const actionText = [
+      action?.description,
+      action?.text,
+      action?.ariaLabel,
+      action?.label
+    ].join(" ").toLowerCase();
+    const targetsOperationsExpansion =
+      actionText.includes("operations") && actionText.includes("expand");
+    const targetsOperativeForms = actionText.includes("operative forms");
+    if (goal?.exploration?.operativeForms?.operationsExpanded && targetsOperativeForms) {
       return {
         kind: "page_matches_any_contract",
         contractIds: ["operative_forms"],
@@ -85,7 +94,7 @@ export function planWorkflowPostcondition(action, page, goal) {
         failureReasonCode: "trakcare_operative_forms_not_observed"
       };
     }
-    return {
+    if (!goal?.exploration?.operativeForms?.operationsExpanded && targetsOperationsExpansion) return {
       kind: "trakcare_operative_forms_control_observed",
       frameId: Number(action.frameId || 0)
     };

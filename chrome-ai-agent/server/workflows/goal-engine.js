@@ -183,6 +183,12 @@ export function recordContractGoalOutcome(record, goalId, outcome = {}) {
   const reasonCode = String(outcome.reasonCode || "");
   const pageStateId = String(outcome.pageStateId || "");
   const postcondition = String(outcome.postcondition || "");
+  const suppliedFrameId = Number(outcome.frameId);
+  const frameId = Number.isSafeInteger(suppliedFrameId) &&
+    suppliedFrameId >= 0 &&
+    suppliedFrameId <= 100000
+    ? suppliedFrameId
+    : 0;
   const actionType = String(outcome.actionType || "");
   const planningMode = String(outcome.planningMode || "");
   const correlationId = /^[0-9a-f-]{36}$/i.test(String(outcome.correlationId || ""))
@@ -214,7 +220,8 @@ export function recordContractGoalOutcome(record, goalId, outcome = {}) {
           : {};
         goal.exploration.operativeForms = {
           ...goal.exploration.operativeForms,
-          operationsExpanded: true
+          operationsExpanded: true,
+          operationsFrameId: frameId
         };
       }
       goal.lastOutcome = { status: outcome.status, method, reasonCode, at: nowIso() };

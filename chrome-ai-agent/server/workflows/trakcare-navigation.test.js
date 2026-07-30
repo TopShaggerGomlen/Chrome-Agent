@@ -114,6 +114,8 @@ function episodeControl(text, selector, extra = {}) {
 
 const OPERATIONS_ACCESSIBLE_NAME = "Operations Has Data. Press Enter to Expand Sub Menus";
 const OPERATIVE_FORMS_ACCESSIBLE_NAME = "Operative Forms Has Data Loading";
+const OPERATIVE_FORMS_READY_ACCESSIBLE_NAME = "Operative Forms Has Data";
+const OPERATIVE_FORMS_SELECTED_ACCESSIBLE_NAME = "Operative Forms Selected Has Data";
 const CLINICAL_ASSESSMENT_ACCESSIBLE_NAME = "Clinical Assessment Has Data. Press Enter to Expand Sub Menus";
 
 function anaesthesiaCommentsRecord() {
@@ -307,51 +309,155 @@ test("Anaesthesia Comments first expands the exact Operations control, never Cli
   assert.equal(retry.action.selector, "#generated-operations-842");
 });
 
-test("Anaesthesia Comments does not route through Operations from Current Operation", () => {
+test("Anaesthesia Comments continues to visible Operative Forms after Operations opens Current Operation", () => {
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 0
+  };
   const decision = navigation.planTrakCareNavigation({
-    record: anaesthesiaCommentsRecord(),
+    record,
     page: {
       title: "Current Operation",
       text: "Patient Summary",
       chunks: [],
       elements: [
-        patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-842")
+        patientSummaryControl(
+          "Operations Has Data Loading. Press Enter to Collapse Sub Menus",
+          "#generated-operations-842"
+        ),
+        patientSummaryControl(
+          OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
+          "#generated-operative-101"
+        )
       ],
       formValues: []
     }
   });
 
-  assert.equal(decision, null);
-});
-
-test("Anaesthesia Comments clicks the exact visible Operative Forms control after Operations expands", () => {
-  const record = anaesthesiaCommentsRecord();
-  navigation.planTrakCareNavigation({
-    record,
-    page: patientSummaryPage([
-      patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-842"),
-    ])
-  });
-
-  const decision = navigation.planTrakCareNavigation({
-    record,
-    page: patientSummaryPage([
-      patientSummaryControl(CLINICAL_ASSESSMENT_ACCESSIBLE_NAME, "#generated-clinical-903"),
-      patientSummaryControl(OPERATIVE_FORMS_ACCESSIBLE_NAME, "#generated-operative-101"),
-    ])
-  });
-
   assert.equal(decision.kind, "action");
   assert.equal(decision.action.selector, "#generated-operative-101");
-  assert.deepEqual(decision.postcondition, {
-    kind: "page_matches_contract",
-    contractId: "operative_forms",
-    failureReasonCode: "trakcare_operative_forms_not_observed"
-  });
+  assert.equal(decision.postcondition.contractId, "operative_forms");
   assert.equal(decision.reasonCode, "trakcare_operative_forms_observed");
-  assert.equal(decision.completesGoal, false);
-  assert.equal(decision.allowVisualFallback, false);
 });
+
+test("Anaesthesia Comments rejects Current Operation Operative Forms outside the expanded Operations frame", () => {
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 0
+  };
+  const decision = navigation.planTrakCareNavigation({
+    record,
+    page: {
+      title: "Current Operation",
+      text: "Patient Summary",
+      chunks: [],
+      elements: [
+        patientSummaryControl(
+          OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
+          "#generated-operative-frame",
+          { frameId: 4 }
+        )
+      ],
+      formValues: []
+    }
+  });
+
+  assert.equal(decision.kind, "blocked");
+  assert.equal(decision.reasonCode, "trakcare_operative_forms_not_observed");
+});
+
+test("Anaesthesia Comments rejects Current Operation continuation without the expanded Operations frame", () => {
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = {
+    operationsExpanded: true
+  };
+  const decision = navigation.planTrakCareNavigation({
+    record,
+    page: {
+      title: "Current Operation",
+      text: "Patient Summary",
+      chunks: [],
+      elements: [
+        patientSummaryControl(
+          OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
+          "#generated-operative-main",
+          { frameId: 0 }
+        )
+      ],
+      formValues: []
+    }
+  });
+
+  assert.equal(decision.kind, "blocked");
+  assert.equal(decision.reasonCode, "trakcare_operative_forms_not_observed");
+});
+
+test("Anaesthesia Comments rejects Current Operation Operative Forms duplicated across frames", () => {
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 0
+  };
+  const decision = navigation.planTrakCareNavigation({
+    record,
+    page: {
+      title: "Current Operation",
+      text: "Patient Summary",
+      chunks: [],
+      elements: [
+        patientSummaryControl(
+          OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
+          "#generated-operative-main",
+          { frameId: 0 }
+        ),
+        patientSummaryControl(
+          OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
+          "#generated-operative-frame",
+          { frameId: 4 }
+        )
+      ],
+      formValues: []
+    }
+  });
+
+  assert.equal(decision.kind, "blocked");
+  assert.equal(decision.reasonCode, "trakcare_operative_forms_not_observed");
+});
+
+for (const accessibleName of [
+  OPERATIVE_FORMS_ACCESSIBLE_NAME,
+  OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
+  OPERATIVE_FORMS_SELECTED_ACCESSIBLE_NAME
+]) {
+  test(`Anaesthesia Comments clicks the visible ${accessibleName} control after Operations expands`, () => {
+    const record = anaesthesiaCommentsRecord();
+    workflows.currentContractGoal(record).exploration.operativeForms = {
+      operationsExpanded: true,
+      operationsFrameId: 0
+    };
+
+    const decision = navigation.planTrakCareNavigation({
+      record,
+      page: patientSummaryPage([
+        patientSummaryControl(CLINICAL_ASSESSMENT_ACCESSIBLE_NAME, "#generated-clinical-903"),
+        patientSummaryControl(accessibleName, "#generated-operative-101"),
+      ])
+    });
+
+    assert.equal(decision.kind, "action");
+    assert.equal(decision.action.selector, "#generated-operative-101");
+    assert.deepEqual(decision.postcondition, {
+      kind: "page_matches_contract",
+      contractId: "operative_forms",
+      failureReasonCode: "trakcare_operative_forms_not_observed"
+    });
+    assert.equal(decision.reasonCode, "trakcare_operative_forms_observed");
+    assert.equal(decision.completesGoal, false);
+    assert.equal(decision.allowVisualFallback, false);
+  });
+}
 
 test("Anaesthesia Comments blocks when the required Operations or Operative Forms control is missing", () => {
   const operationsMissing = navigation.planTrakCareNavigation({
@@ -365,7 +471,10 @@ test("Anaesthesia Comments blocks when the required Operations or Operative Form
   assert.equal(operationsMissing.allowVisualFallback, false);
 
   const record = anaesthesiaCommentsRecord();
-  workflows.currentContractGoal(record).exploration.operativeForms = { operationsExpanded: true };
+  workflows.currentContractGoal(record).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 0
+  };
   const operativeFormsMissing = navigation.planTrakCareNavigation({
     record,
     page: patientSummaryPage([
@@ -389,7 +498,10 @@ test("Anaesthesia Comments rejects duplicate and cross-frame Operations or Opera
   assert.equal(duplicateOperations.reasonCode, "trakcare_operations_menu_not_observed");
 
   const record = anaesthesiaCommentsRecord();
-  workflows.currentContractGoal(record).exploration.operativeForms = { operationsExpanded: true };
+  workflows.currentContractGoal(record).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 0
+  };
   const crossFrameOperativeForms = navigation.planTrakCareNavigation({
     record,
     page: patientSummaryPage([
