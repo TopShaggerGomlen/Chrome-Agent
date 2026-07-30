@@ -153,6 +153,10 @@ test("verified Operative Forms navigation preserves Anaesthesia Comments until f
   while (workflows.currentContractGoal(record)?.id !== "comorbidities.anaesthesia_comments") {
     workflows.completeContractGoal(record, workflows.currentContractGoal(record).id, { method: "test" });
   }
+  assert.equal(
+    workflows.currentContractGoal(record).exploration.operativeForms?.operationsExpanded,
+    undefined
+  );
 
   for (const [pageStateId, postcondition] of [
     ["active_problems", "trakcare_operative_forms_control_observed"],
@@ -166,6 +170,12 @@ test("verified Operative Forms navigation preserves Anaesthesia Comments until f
     });
     assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
     assert.equal(workflows.currentContractGoal(record).lastOutcome.status, "verified");
+    if (postcondition === "trakcare_operative_forms_control_observed") {
+      assert.equal(
+        workflows.currentContractGoal(record).exploration.operativeForms.operationsExpanded,
+        true
+      );
+    }
   }
 
   assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"]), false);

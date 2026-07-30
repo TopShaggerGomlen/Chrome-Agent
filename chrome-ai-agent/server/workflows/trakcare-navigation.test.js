@@ -295,7 +295,16 @@ test("Anaesthesia Comments first expands the exact Operations control, never Cli
   assert.equal(decision.reasonCode, "trakcare_operations_menu_observed");
   assert.equal(decision.completesGoal, false);
   assert.equal(decision.allowVisualFallback, false);
-  assert.equal(workflows.currentContractGoal(record).exploration.operativeForms.operationsExpanded, true);
+  assert.equal(workflows.currentContractGoal(record).exploration.operativeForms.operationsExpanded, false);
+
+  const retry = navigation.planTrakCareNavigation({
+    record,
+    page: patientSummaryPage([
+      patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-842"),
+    ])
+  });
+  assert.equal(retry.kind, "action");
+  assert.equal(retry.action.selector, "#generated-operations-842");
 });
 
 test("Anaesthesia Comments clicks the exact visible Operative Forms control after Operations expands", () => {

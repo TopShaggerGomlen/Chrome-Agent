@@ -311,7 +311,6 @@ export function planTrakCareNavigation({ record, page } = {}) {
     if (operationsControls.length !== 1) {
       return blocked(goal.id, "trakcare_operations_menu_not_observed", false);
     }
-    state.operationsExpanded = true;
     const operations = operationsControls[0];
     return {
       kind: "action",

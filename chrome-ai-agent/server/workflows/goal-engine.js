@@ -204,6 +204,18 @@ export function recordContractGoalOutcome(record, goalId, outcome = {}) {
       goal.id === "comorbidities.anaesthesia_comments";
     if (preservesActiveGoal) {
       if (goal.status !== "active") throw new Error(`Workflow goal is not active: ${goal.id}.`);
+      if (
+        goal.id === "comorbidities.anaesthesia_comments" &&
+        postcondition === "trakcare_operative_forms_control_observed"
+      ) {
+        goal.exploration = goal.exploration && typeof goal.exploration === "object"
+          ? goal.exploration
+          : {};
+        goal.exploration.operativeForms = {
+          ...goal.exploration.operativeForms,
+          operationsExpanded: true
+        };
+      }
       goal.lastOutcome = { status: outcome.status, method, reasonCode, at: nowIso() };
       state.updatedAt = goal.lastOutcome.at;
       record.updatedAt = state.updatedAt;

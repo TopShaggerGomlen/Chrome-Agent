@@ -2400,10 +2400,16 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
     await sleep(500);
     if (opensViewer) await resolveWorkflowViewerLease(record);
     const cdpEligible = postcondition && ["click", "type"].includes(bound.type) && planningMode !== "visual";
+    const initialPostconditionTimeoutMs =
+      postcondition?.kind === "trakcare_operative_forms_control_observed"
+        ? 10000
+        : cdpEligible && bound.type === "click"
+          ? 2500
+          : 0;
     let postconditionOutcome = await pollWorkflowPostcondition(
       postcondition,
       record,
-      cdpEligible && bound.type === "click" ? 2500 : 0
+      initialPostconditionTimeoutMs
     );
     if (
       postconditionOutcome.status === "failed" &&

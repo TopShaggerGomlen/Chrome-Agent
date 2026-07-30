@@ -410,6 +410,22 @@ test("Workflow Mode traverses both Active Problems pages before routing to Opera
   expect(state.providerDoneIgnoredOnActiveProblemsPageOne).toBe(true);
 });
 
+test("Workflow Mode waits for the delayed Operative Forms submenu without clicking Operations twice", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "active-problems-traversal" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/chartbook?section=problems&urn=SYN-1001&activeProblemsVariant=delayed-operations`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await target.waitForURL(/section=operative-forms/, { timeout: 30000 });
+  expect(await target.evaluate(() => sessionStorage.getItem("operationsMenuClicks"))).toBe("1");
+});
+
 for (const { scenario, variant, diagnostic, nextClicks } of [
   {
     scenario: "active-problems-unchanged",
