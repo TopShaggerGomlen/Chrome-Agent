@@ -128,6 +128,17 @@ test("workflow observation enforces the 128-frame cap with explicit coverage", a
   expect(observed.page.warnings.join(" ")).toContain("limited to 128 of 131 frames");
 });
 
+test("workflow observation retains controls beyond the former 220-element ceiling", async ({ extensionContext }) => {
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/many-elements`);
+  await target.bringToFront();
+
+  const observed = await observeWorkflowPage(panel, "workflow-element-cap");
+  expect(observed.page.elements).toHaveLength(300);
+  expect(observed.page.elements.some(element => element.selector === "#control-299")).toBe(true);
+});
+
 test("synthetic TrakCare path opens EPR only from the top Episode List row and supports dynamic lab observation", async ({ extensionContext }) => {
   const target = await extensionContext.newPage();
   const panel = await openSidePanelPage(extensionContext);

@@ -175,6 +175,14 @@ const fixtureServer = http.createServer((req, res) => {
     ));
   }
 
+  if (url.pathname === "/trakcare/many-elements") {
+    return send(res, 200, "text/html", html(
+      "TrakCare many elements",
+      Array.from({ length: 300 }, (_, index) =>
+        `<button id="control-${index}" type="button">Control ${index}</button>`).join("")
+    ));
+  }
+
   if (url.pathname === "/trakcare/utility-frame") {
     return send(res, 200, "text/html", html(
       "TrakCare utility frame",
