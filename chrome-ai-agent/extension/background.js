@@ -42,6 +42,18 @@ const CONTEXT_LIMITS = Object.freeze({
     maxAccessibilityNodes: 140,
     accessibilityDepth: 5,
     maxCollectionMs: 12000
+  }),
+  workflow: Object.freeze({
+    maxFrames: 128,
+    maxElements: 720,
+    maxFormValues: 360,
+    maxChunks: 96,
+    maxTextChars: 60000,
+    maxChunkChars: 1200,
+    maxAccessibilityFrames: 0,
+    maxAccessibilityNodes: 0,
+    accessibilityDepth: 0,
+    maxCollectionMs: 20000
   })
 });
 
@@ -249,7 +261,8 @@ function cleanTaskId(value) {
 }
 
 function contextMode(value) {
-  return String(value || "deep").toLowerCase() === "light" ? "light" : "deep";
+  const normalized = String(value || "deep").toLowerCase();
+  return ["light", "workflow"].includes(normalized) ? normalized : "deep";
 }
 
 function getContextLimits(mode) {
@@ -1140,7 +1153,8 @@ function annotateFrameSnapshot(snapshot, frame, limits) {
     url: limited.url || frameUrl,
     elements: (limited.elements || []).map(element => ({ ...element, frameId })),
     formValues: (limited.formValues || []).map(value => ({ ...value, frameId })),
-    chunks: (limited.chunks || []).map(chunk => ({ ...chunk, frameId }))
+    chunks: (limited.chunks || []).map(chunk => ({ ...chunk, frameId })),
+    scrollableRegions: (limited.scrollableRegions || []).map(region => ({ ...region, frameId }))
   };
 }
 
@@ -1149,6 +1163,7 @@ function aggregateFrameSnapshots(tab, frames, snapshots, warnings, limits, conte
   const elements = accessibleFrames.flatMap(frame => frame.elements || []).slice(0, limits.maxElements);
   const formValues = accessibleFrames.flatMap(frame => frame.formValues || []).slice(0, limits.maxFormValues);
   const chunks = accessibleFrames.flatMap(frame => frame.chunks || []).slice(0, limits.maxChunks);
+  const scrollableRegions = accessibleFrames.flatMap(frame => frame.scrollableRegions || []).slice(0, 256);
   const text = chunks.map(chunk => chunk.text).join("\n\n").slice(0, limits.maxTextChars);
   const mainFrame = frames.find(frame => frame.frameId === 0) || frames[0] || {};
 
@@ -1175,7 +1190,18 @@ function aggregateFrameSnapshots(tab, frames, snapshots, warnings, limits, conte
     elements,
     formValues,
     chunks,
+    scrollableRegions,
     scroll: accessibleFrames.find(frame => frame.frameId === 0)?.scroll || accessibleFrames[0]?.scroll || {},
+    documentScrolls: accessibleFrames.map(frame => ({
+      frameId: Number(frame.frameId || 0),
+      ...(frame.scroll || {})
+    })),
+    frameCoverage: {
+      discovered: contextTarget.discoveredFrameCount,
+      attempted: frames.length,
+      accessible: accessibleFrames.length,
+      omitted: Math.max(0, contextTarget.discoveredFrameCount - frames.length)
+    },
     warnings,
     truncated: {
       frames: Boolean(contextTarget.discoveredFrameCount > frames.length),
@@ -1258,6 +1284,7 @@ async function collectDeepPageContext(options = {}) {
 
   const snapshots = [];
   const deadline = Date.now() + limits.maxCollectionMs;
+  const perFrameLimits = { ...limits, maxFrames: Math.max(1, frames.length) };
 
   for (const frame of frames) {
     if (Date.now() >= deadline) {
@@ -1272,11 +1299,11 @@ async function collectDeepPageContext(options = {}) {
           type: "GET_FRAME_CONTEXT",
           snapshotOptions: {
             snapshotMode: mode,
-            textChars: Math.max(800, Math.floor(limits.maxTextChars / limits.maxFrames)),
-            chunks: Math.max(1, Math.ceil(limits.maxChunks / limits.maxFrames)),
-            chunkChars: limits.maxChunkChars,
-            elements: Math.max(1, Math.ceil(limits.maxElements / limits.maxFrames)),
-            formValues: Math.max(1, Math.ceil(limits.maxFormValues / limits.maxFrames))
+            textChars: Math.max(800, Math.floor(perFrameLimits.maxTextChars / perFrameLimits.maxFrames)),
+            chunks: Math.max(1, Math.ceil(perFrameLimits.maxChunks / perFrameLimits.maxFrames)),
+            chunkChars: perFrameLimits.maxChunkChars,
+            elements: Math.max(1, Math.ceil(perFrameLimits.maxElements / perFrameLimits.maxFrames)),
+            formValues: Math.max(1, Math.ceil(perFrameLimits.maxFormValues / perFrameLimits.maxFrames))
           }
         },
         { frameId: frame.frameId }
@@ -1289,7 +1316,7 @@ async function collectDeepPageContext(options = {}) {
 
       snapshots.push({
         frame,
-        snapshot: annotateFrameSnapshot(snapshot || {}, frame, limits)
+        snapshot: annotateFrameSnapshot(snapshot || {}, frame, perFrameLimits)
       });
     } catch (error) {
       warnings.push(`Frame ${frame.url || frame.frameId} inaccessible: ${error.message}`);
@@ -1440,9 +1467,10 @@ async function removeVisualPreview(tabId) {
 
 async function runVisualClick(message) {
   const action = message.action || {};
-  if (action.type !== "visualClick") return { error: "Unsupported visual action." };
+  const visualType = action.type === "visualType";
+  if (!["visualClick", "visualType"].includes(action.type)) return { error: "Unsupported visual action." };
   if (action.coordinateSpace !== "document-css-px" || !Number.isFinite(action.x) || !Number.isFinite(action.y)) {
-    return { error: "Visual click requires finite document CSS coordinates." };
+    return { error: "Visual action requires finite document CSS coordinates." };
   }
   trimVisualCaptures();
 
@@ -1522,6 +1550,7 @@ async function runVisualClick(message) {
             ariaLabel: String(el.getAttribute?.("aria-label") || "").slice(0, 160),
             title: String(el.getAttribute?.("title") || "").slice(0, 160),
             name: String(el.getAttribute?.("name") || "").slice(0, 160),
+            contentEditable: Boolean(el.isContentEditable),
             disabled: Boolean(el.disabled || el.getAttribute?.("aria-disabled") === "true"),
             inert: Boolean(el.inert || el.closest?.("[inert]"))
           }
@@ -1532,6 +1561,9 @@ async function runVisualClick(message) {
     if (!point.hit) return { error: "No current page element exists at the visual target." };
     if (visualActionBlocked(action, point.hit)) {
       return { error: "The visual target is sensitive, write-like, destructive, disabled, or inaccessible." };
+    }
+    if (visualType && !["input", "textarea"].includes(point.hit.tag) && !point.hit.contentEditable) {
+      return { error: "Visual typing requires an editable top-document input." };
     }
 
     if (message.preview) {
@@ -1572,6 +1604,24 @@ async function runVisualClick(message) {
       button: "left",
       clickCount: 1
     });
+    if (visualType) {
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyDown", key: "a", code: "KeyA", modifiers: 2
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyUp", key: "a", code: "KeyA", modifiers: 2
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyDown", key: "Backspace", code: "Backspace"
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyUp", key: "Backspace", code: "Backspace"
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.insertText", {
+        text: String(action.text || "")
+      });
+      return { ok: true, result: "visual target typed", captureId: planned.captureId };
+    }
     return { ok: true, result: "visual target clicked", captureId: planned.captureId };
   } catch (error) {
     return { error: `Could not run the visual click: ${error.message}` };
@@ -1582,7 +1632,7 @@ async function runVisualClick(message) {
 
 async function runActionInFrame(message) {
   const action = message.action || {};
-  if (action.type === "visualClick") return runVisualClick(message);
+  if (["visualClick", "visualType"].includes(action.type)) return runVisualClick(message);
   if (message.collection && action.type === "dismissAlert") {
     return dismissAlertInTarget(message);
   }
@@ -1611,6 +1661,89 @@ async function runActionInFrame(message) {
     return { ...result, target: { ...target, documentId: verified.documentId || target.documentId } };
   } catch (error) {
     return { error: `Could not run action in target tab/frame ${target.tabId}/${target.frameId}: ${error.message}` };
+  }
+}
+
+async function runCdpTargetAction(message) {
+  const action = message.action || {};
+  if (!["click", "type"].includes(String(action.type || ""))) {
+    return { error: "CDP target fallback supports selector-backed click and type actions only." };
+  }
+  if (!action.selector || Number(action.frameId) < 0) {
+    return { error: "CDP target fallback requires an observed selector and frame." };
+  }
+  if (action.type === "type" && action.workflowMode &&
+      !["urn", "search_filter"].includes(String(action.typingPurpose || ""))) {
+    return { error: "CDP blocked unclassified Workflow Mode typing." };
+  }
+  const resolvedTarget = resolveActionTarget(message, action);
+  if (resolvedTarget.error) return resolvedTarget;
+  const { target } = resolvedTarget;
+  const verified = await validateActionTarget(target);
+  if (verified.error) return verified;
+  const preview = await tabsSendMessage(
+    target.tabId,
+    { type: "PREVIEW_ACTION", action },
+    { frameId: target.frameId }
+  );
+  if (preview?.error) return preview;
+  if (action.type === "click" && !["button", "link"].includes(preview?.controlKind)) {
+    return { error: "CDP click fallback is limited to observed buttons and links." };
+  }
+
+  const debuggerTarget = { tabId: target.tabId };
+  let attached = false;
+  try {
+    await debuggerAttach(debuggerTarget, "1.3");
+    attached = true;
+    if (action.type === "type") {
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyDown", key: "a", code: "KeyA", modifiers: 2
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyUp", key: "a", code: "KeyA", modifiers: 2
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyDown", key: "Backspace", code: "Backspace"
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyUp", key: "Backspace", code: "Backspace"
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.insertText", {
+        text: String(action.text || "")
+      });
+      return { ok: true, result: "CDP text input dispatched", method: "cdp" };
+    }
+
+    if (preview.topFrame) {
+      const rect = preview.targetRect || {};
+      const x = Number(rect.x || 0) + Number(rect.width || 0) / 2;
+      const y = Number(rect.y || 0) + Number(rect.height || 0) / 2;
+      if (!Number.isFinite(x) || !Number.isFinite(y) || Number(rect.width) <= 0 || Number(rect.height) <= 0) {
+        return { error: "The observed CDP click target has invalid geometry." };
+      }
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchMouseEvent", {
+        type: "mouseMoved", x, y
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchMouseEvent", {
+        type: "mousePressed", x, y, button: "left", clickCount: 1
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchMouseEvent", {
+        type: "mouseReleased", x, y, button: "left", clickCount: 1
+      });
+    } else {
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyDown", key: "Enter", code: "Enter"
+      });
+      await debuggerSendCommand(debuggerTarget, "Input.dispatchKeyEvent", {
+        type: "keyUp", key: "Enter", code: "Enter"
+      });
+    }
+    return { ok: true, result: "CDP click dispatched", method: "cdp" };
+  } catch (error) {
+    return { error: `Could not run the CDP target fallback: ${error.message}` };
+  } finally {
+    if (attached) await debuggerDetach(debuggerTarget);
   }
 }
 
@@ -1876,6 +2009,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === "GET_WORKFLOW_PAGE_CONTEXT") {
+    collectDeepPageContext({
+      taskId: message.taskId,
+      target: message.target || message.context,
+      contextMode: "workflow",
+      includeScreenshot: false,
+      includeAccessibility: false
+    })
+      .then(sendResponse)
+      .catch(error => sendResponse({
+        error: error.message || "Could not collect workflow page context.",
+        code: "WORKFLOW_CONTEXT_FAILED"
+      }));
+    return true;
+  }
+
   if (message?.type === "GET_WORKFLOW_VISUAL_CONTEXT") {
     captureVisualContextForMessage(message)
       .then(sendResponse)
@@ -1893,6 +2042,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })
       .then(sendResponse)
       .catch(error => sendResponse({ error: error.message || "Could not run page action." }));
+    return true;
+  }
+
+  if (message?.type === "RUN_CDP_TARGET_ACTION") {
+    runCdpTargetAction({
+      action: message.action,
+      taskId: message.taskId,
+      target: message.target || message.context,
+      contextId: message.contextId
+    })
+      .then(sendResponse)
+      .catch(error => sendResponse({ error: error.message || "Could not run CDP target fallback." }));
     return true;
   }
 

@@ -1,6 +1,6 @@
 {
   "id": "urolithiasis-v3",
-  "version": "1",
+  "version": "2",
   "displayName": "Urolithiasis clinical extraction",
   "adapterId": "trakcare-chartbook",
   "dataClassification": "sensitive",
@@ -36,7 +36,7 @@
   "externalViewer": {
     "phase": "radiology",
     "kind": "pacs",
-    "actionTerms": ["pacs", "xero", "viewer", "ct kub", "radiology", "report"],
+    "actionTerms": ["pacs", "xero", "viewer", "ct kub", "report"],
     "reportTypeTerms": ["ct", "kub"],
     "returnToSourcePhases": ["operations", "medications", "validation", "review", "complete"]
   }

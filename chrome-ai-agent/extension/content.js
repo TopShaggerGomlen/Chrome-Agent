@@ -3,6 +3,7 @@ const MAX_CHUNKS = 28;
 const MAX_CHUNK_CHARS = 1800;
 const MAX_ELEMENTS = 220;
 const MAX_FORM_VALUES = 160;
+const MAX_SCROLLABLE_REGIONS = 24;
 const MAX_SHADOW_DEPTH = 5;
 const MAX_SNAPSHOT_ROOTS = 24;
 const MAX_SHADOW_HOSTS_PER_ROOT = 80;
@@ -305,8 +306,34 @@ function getAssociatedLabel(el, root = document) {
   return "";
 }
 
+function buttonValueText(el) {
+  if (!(el instanceof HTMLInputElement)) return "";
+  return ["button", "submit", "reset"].includes((el.type || "").toLowerCase())
+    ? cleanText(el.value, 180)
+    : "";
+}
+
+function controlKind(el) {
+  if (el instanceof HTMLInputElement) {
+    const type = (el.type || "text").toLowerCase();
+    if (["button", "submit", "reset", "image"].includes(type)) return "button";
+    if (["checkbox", "radio"].includes(type)) return type;
+    return "text-input";
+  }
+  if (el instanceof HTMLTextAreaElement || el.isContentEditable) return "text-input";
+  if (el instanceof HTMLSelectElement) return "select";
+  if (el instanceof HTMLButtonElement || el.getAttribute("role") === "button") return "button";
+  if (el instanceof HTMLAnchorElement || el.getAttribute("role") === "link") return "link";
+  return "interactive";
+}
+
 function getElementText(el, root = document) {
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (el instanceof HTMLInputElement) {
+    return buttonValueText(el) ||
+      cleanText(el.placeholder || el.getAttribute("aria-label") || getAssociatedLabel(el, root));
+  }
+
+  if (el instanceof HTMLTextAreaElement) {
     return cleanText(el.placeholder || el.getAttribute("aria-label") || getAssociatedLabel(el, root));
   }
 
@@ -369,6 +396,30 @@ function actionLooksLikeBlockedWrite(action, el, root = document) {
   ].join(" ");
 
   return containsAnyWord(text, WRITE_ACTION_WORDS);
+}
+
+function workflowTypingPolicyError(action, el, root = document) {
+  const purpose = String(action?.typingPurpose || "");
+  if (!purpose) {
+    return action?.workflowMode
+      ? "Blocked unclassified Workflow Mode typing."
+      : "";
+  }
+  const semantics = [
+    el?.getAttribute?.("aria-label"),
+    el?.getAttribute?.("name"),
+    el?.getAttribute?.("placeholder"),
+    getAssociatedLabel(el, root)
+  ].filter(Boolean).join(" ").trim();
+  const urn = [el?.getAttribute?.("aria-label"), el?.getAttribute?.("name"), getAssociatedLabel(el, root)]
+    .some(value => /^(urn|registration\s*no|registrationno)$/i.test(String(value || "").trim()));
+  if (purpose === "urn" && urn) return "";
+  if (purpose === "search_filter" &&
+      /\b(search|filter|query|find|lookup)\b/i.test(semantics) &&
+      !/\b(note|notes|comment|diagnosis|assessment|plan|prescription|medication|order|result|clinical)\b/i.test(semantics)) {
+    return "";
+  }
+  return "Blocked typing outside the approved workflow search/filter policy.";
 }
 
 function shadowHostsInRoot(root) {
@@ -576,7 +627,10 @@ function collectInteractiveElements(options = normalizeSnapshotOptions()) {
         placeholder: cleanText(el.getAttribute("placeholder")),
         name: cleanText(el.getAttribute("name")),
         ariaLabel: cleanText(el.getAttribute("aria-label")),
+        valueText: buttonValueText(el),
+        controlKind: controlKind(el),
         disabled: Boolean(el.disabled || el.getAttribute("aria-disabled") === "true"),
+        readOnly: Boolean(el.readOnly || el.getAttribute("aria-readonly") === "true"),
         sensitive: isSensitiveElement(el, root),
         targetFingerprint: getTargetFingerprint(el, root, selector, shadowPath)
       });
@@ -614,6 +668,7 @@ function collectFormValues(options = normalizeSnapshotOptions()) {
         label: getAssociatedLabel(el, root),
         name: cleanText(el.getAttribute("name")),
         placeholder: cleanText(el.getAttribute("placeholder")),
+        controlKind: controlKind(el),
         value,
         targetFingerprint: getTargetFingerprint(el, root, selector, shadowPath)
       });
@@ -769,6 +824,40 @@ function getScrollState() {
   };
 }
 
+function collectScrollableRegions() {
+  const regions = [];
+  walkRoots((root, shadowPath) => {
+    if (regions.length >= MAX_SCROLLABLE_REGIONS) return;
+    for (const el of queryAllInRoot(root, "*")) {
+      if (regions.length >= MAX_SCROLLABLE_REGIONS) break;
+      if (!isVisible(el) || el === document.documentElement || el === document.body) continue;
+      const style = window.getComputedStyle(el);
+      const vertical = el.scrollHeight > el.clientHeight + 8 &&
+        ["auto", "scroll"].includes(style.overflowY);
+      const horizontal = el.scrollWidth > el.clientWidth + 8 &&
+        ["auto", "scroll"].includes(style.overflowX);
+      if (!vertical && !horizontal) continue;
+      const selector = buildSelectorInRoot(el, root);
+      if (!selector) continue;
+      regions.push({
+        selector,
+        shadowPath: [...shadowPath],
+        vertical,
+        horizontal,
+        scrollTop: Math.round(el.scrollTop),
+        scrollLeft: Math.round(el.scrollLeft),
+        scrollHeight: Math.round(el.scrollHeight),
+        scrollWidth: Math.round(el.scrollWidth),
+        clientHeight: Math.round(el.clientHeight),
+        clientWidth: Math.round(el.clientWidth),
+        atTop: el.scrollTop <= 8,
+        atBottom: !vertical || el.scrollTop + el.clientHeight >= el.scrollHeight - 8
+      });
+    }
+  });
+  return regions;
+}
+
 function collectShadowWarnings() {
   const warnings = [];
   const customElements = queryAllInRoot(document, "*").filter(el => el.localName.includes("-"));
@@ -803,6 +892,7 @@ function getFrameContext(options = {}) {
     elements: collectInteractiveElements(snapshotOptions),
     formValues: collectFormValues(snapshotOptions),
     scroll: getScrollState(),
+    scrollableRegions: collectScrollableRegions(),
     warnings: collectShadowWarnings()
   };
 }
@@ -876,7 +966,18 @@ function previewElement(el) {
     setTimeout(removePreviewOverlay, 220);
   }, 700);
 
-  return { ok: true, result: "previewed target" };
+  return {
+    ok: true,
+    result: "previewed target",
+    targetRect: {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height
+    },
+    topFrame: window.top === window,
+    controlKind: controlKind(el)
+  };
 }
 
 function isSubmitControl(el) {
@@ -1015,6 +1116,13 @@ async function previewAction(action) {
   const targetFreshnessError = verifyActionTargetFreshness(action, el, root);
   if (targetFreshnessError) return targetFreshnessError;
 
+  if (type === "type" && (isSensitiveElement(el, root) || el.disabled || el.readOnly)) {
+    return { error: "Blocked typing into a sensitive, disabled, or read-only field." };
+  }
+  if (type === "type") {
+    const policyError = workflowTypingPolicyError(action, el, root);
+    if (policyError) return { error: policyError };
+  }
   if (actionLooksHighRisk(action, el, root)) {
     return { error: "Blocked high-risk payment, purchase, transfer, or destructive action." };
   }
@@ -1029,8 +1137,24 @@ function sleep(ms) {
 function runScroll(action) {
   const direction = String(action.direction || "down").toLowerCase();
   const pixels = Number.isFinite(action.pixels) ? action.pixels : Math.round(window.innerHeight * 0.8);
+  let target = null;
+  if (action.selector) {
+    const resolved = resolveActionElement(action);
+    if (resolved.error) return { error: resolved.error };
+    target = resolved.el;
+  }
 
-  if (direction === "top") {
+  if (target && direction === "top") {
+    target.scrollTo({ top: 0, behavior: "smooth" });
+  } else if (target && direction === "bottom") {
+    target.scrollTo({ top: target.scrollHeight, behavior: "smooth" });
+  } else if (target) {
+    target.scrollBy({
+      top: direction === "up" ? -Math.abs(pixels) : Math.abs(pixels),
+      left: 0,
+      behavior: "smooth"
+    });
+  } else if (direction === "top") {
     window.scrollTo({ top: 0, behavior: "smooth" });
   } else if (direction === "bottom") {
     window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
@@ -1042,7 +1166,17 @@ function runScroll(action) {
     });
   }
 
-  return { ok: true, result: "scrolled", scroll: getScrollState() };
+  return {
+    ok: true,
+    result: "scrolled",
+    scroll: target
+      ? {
+        scrollTop: target.scrollTop,
+        scrollHeight: target.scrollHeight,
+        clientHeight: target.clientHeight
+      }
+      : getScrollState()
+  };
 }
 
 function runInjectScriptOnce(action) {
@@ -1128,6 +1262,8 @@ async function runCollectionAction(action) {
     }
 
     if (type === "click") return runClick(el);
+    const policyError = workflowTypingPolicyError(action, el, root);
+    if (policyError) return { error: policyError };
     return runType(el, root, action.text || "");
   }
 

@@ -10,6 +10,90 @@ import {
   test
 } from "./fixtures.mjs";
 
+test("selector-backed CDP fallback produces trusted typing and clicking", async ({ extensionContext }) => {
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/cdp-input-required`);
+  await target.bringToFront();
+
+  let observed = await observeActivePage(panel, "cdp-trusted-input");
+  const typeAction = actionFor(observed, "#cdp-urn", "type", { text: "SYN-1001" });
+  const ordinaryType = await sendExtensionMessage(panel, {
+    type: "RUN_PAGE_ACTION",
+    collection: true,
+    action: typeAction
+  });
+  expect(ordinaryType.error, ordinaryType.error).toBeFalsy();
+  await expect(target.locator("#cdp-urn")).toHaveValue("");
+
+  const blockedWorkflowType = await sendExtensionMessage(panel, {
+    type: "RUN_CDP_TARGET_ACTION",
+    action: { ...typeAction, workflowMode: true }
+  });
+  expect(blockedWorkflowType.error).toContain("unclassified Workflow Mode typing");
+  await expect(target.locator("#cdp-urn")).toHaveValue("");
+
+  const mismatchedWorkflowType = await sendExtensionMessage(panel, {
+    type: "RUN_CDP_TARGET_ACTION",
+    action: { ...typeAction, workflowMode: true, typingPurpose: "search_filter" }
+  });
+  expect(mismatchedWorkflowType.error).toContain("approved workflow search/filter policy");
+  await expect(target.locator("#cdp-urn")).toHaveValue("");
+
+  const trustedType = await sendExtensionMessage(panel, {
+    type: "RUN_CDP_TARGET_ACTION",
+    action: typeAction
+  });
+  expect(trustedType.error, trustedType.error).toBeFalsy();
+  await expect(target.locator("#cdp-urn")).toHaveValue("SYN-1001");
+
+  observed = await observeActivePage(panel, "cdp-trusted-click");
+  const clickAction = actionFor(observed, "#cdp-find");
+  const trustedClick = await sendExtensionMessage(panel, {
+    type: "RUN_CDP_TARGET_ACTION",
+    action: clickAction
+  });
+  expect(trustedClick.error, trustedClick.error).toBeFalsy();
+  await expect(target.locator("#cdp-state")).toHaveText("found");
+});
+
+test("visual typing targets a fresh editable top-document field", async ({ extensionContext }) => {
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/cdp-input-required`);
+  await target.bringToFront();
+  const observed = await observeActivePage(panel, "visual-type-test");
+  const captured = await sendExtensionMessage(panel, {
+    type: "GET_WORKFLOW_VISUAL_CONTEXT",
+    taskId: "visual-type-test",
+    target: observed.page.target
+  });
+  const point = await target.locator("#cdp-urn").evaluate(input => {
+    const bounds = input.getBoundingClientRect();
+    return {
+      x: bounds.left + window.scrollX + bounds.width / 2,
+      y: bounds.top + window.scrollY + bounds.height / 2
+    };
+  });
+  const result = await sendExtensionMessage(panel, {
+    type: "RUN_PAGE_ACTION",
+    collection: true,
+    action: {
+      type: "visualType",
+      captureId: captured.visualContext.captureId,
+      coordinateSpace: "document-css-px",
+      x: point.x,
+      y: point.y,
+      text: "SYN-1001",
+      description: "Patient Episode Search URN field",
+      target: captured.target,
+      taskId: "visual-type-test"
+    }
+  });
+  expect(result.error, result.error).toBeFalsy();
+  await expect(target.locator("#cdp-urn")).toHaveValue("SYN-1001");
+});
+
 test("the delayed model response stays bound to the tab observed before the user switches tabs", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "none", agentDelayMs: 400 });
   const pageA = await extensionContext.newPage();

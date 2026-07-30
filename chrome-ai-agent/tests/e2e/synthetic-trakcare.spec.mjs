@@ -3,6 +3,7 @@ import {
   expect,
   fixtureOrigin,
   observeActivePage,
+  observeWorkflowPage,
   openSidePanelPage,
   sendExtensionMessage,
   test
@@ -16,6 +17,116 @@ async function runObservedAction(panel, taskId, selector, type = "click", extra 
   expect(result.error, result.error).toBeFalsy();
   return result;
 }
+
+test("workflow observation names button-like inputs from their value", async ({ extensionContext }) => {
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/page-contract/complex`);
+  await target.bringToFront();
+
+  const observed = await observeActivePage(panel, "synthetic-input-button");
+  const find = observed.page.elements.find(element => element.selector === "#find-generated-42");
+  expect(find?.tag).toBe("input");
+  expect(find?.type).toBe("button");
+  expect(find?.text).toBe("Find");
+  expect(find?.valueText).toBe("Find");
+  expect(find?.controlKind).toBe("button");
+});
+
+test("workflow observation reaches Patient Search controls after utility frames", async ({ extensionContext }) => {
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/workflow-shell`);
+  await target.bringToFront();
+
+  const observed = await observeWorkflowPage(panel, "nested-workflow-search");
+  expect(observed.page.frameCoverage).toEqual({
+    discovered: 6,
+    attempted: 6,
+    accessible: 6,
+    omitted: 0
+  });
+  const urn = observed.page.elements.find(element => element.name === "RegistrationNo");
+  const find = observed.page.elements.find(element => element.valueText === "Find");
+  expect(urn?.frameId).toBeGreaterThan(2);
+  expect(find?.frameId).toBe(urn?.frameId);
+  expect(observed.page.scrollableRegions).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      selector: "#workflow-scroll-region",
+      frameId: urn.frameId,
+      vertical: true,
+      atBottom: false
+    })
+  ]));
+  const region = observed.page.scrollableRegions.find(candidate => candidate.selector === "#workflow-scroll-region");
+  const frame = observed.page.frames.find(candidate => candidate.frameId === region.frameId);
+  const sourceFrame = observed.page.accessibleFrames.find(candidate => candidate.frameId === region.frameId);
+  const scrolled = await sendExtensionMessage(panel, {
+    type: "RUN_PAGE_ACTION",
+    collection: true,
+    action: {
+      type: "scroll",
+      direction: "down",
+      pixels: 60,
+      selector: region.selector,
+      shadowPath: region.shadowPath,
+      frameId: region.frameId,
+      target: frame.target,
+      contextId: frame.target.contextId,
+      taskId: frame.target.taskId,
+      expectedUrl: frame.target.url,
+      expectedDocumentIdentity: sourceFrame.documentIdentity
+    }
+  });
+  expect(scrolled.error, scrolled.error).toBeFalsy();
+  await target.waitForTimeout(400);
+  const afterScroll = await observeWorkflowPage(panel, "nested-workflow-scroll");
+  expect(afterScroll.page.scrollableRegions.find(candidate =>
+    candidate.selector === "#workflow-scroll-region")?.scrollTop).toBeGreaterThan(0);
+
+  const documentRegion = observed.page.documentScrolls.find(candidate =>
+    candidate.frameId !== 0 && candidate.documentHeight > candidate.viewportHeight);
+  expect(documentRegion).toBeTruthy();
+  const documentFrame = observed.page.frames.find(candidate => candidate.frameId === documentRegion.frameId);
+  const documentSource = observed.page.accessibleFrames.find(candidate => candidate.frameId === documentRegion.frameId);
+  const documentScrolled = await sendExtensionMessage(panel, {
+    type: "RUN_PAGE_ACTION",
+    collection: true,
+    action: {
+      type: "scroll",
+      direction: "down",
+      pixels: 300,
+      frameId: documentRegion.frameId,
+      target: documentFrame.target,
+      contextId: documentFrame.target.contextId,
+      taskId: documentFrame.target.taskId,
+      expectedUrl: documentFrame.target.url,
+      expectedDocumentIdentity: documentSource.documentIdentity
+    }
+  });
+  expect(documentScrolled.error, documentScrolled.error).toBeFalsy();
+  await target.waitForTimeout(400);
+  const afterDocumentScroll = await observeWorkflowPage(panel, "nested-document-scroll");
+  expect(afterDocumentScroll.page.documentScrolls.find(candidate =>
+    candidate.frameId === documentRegion.frameId)?.scrollTop).toBeGreaterThan(0);
+});
+
+test("workflow observation enforces the 128-frame cap with explicit coverage", async ({ extensionContext }) => {
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/many-frames`);
+  await target.bringToFront();
+
+  const observed = await observeWorkflowPage(panel, "workflow-frame-cap");
+  expect(observed.page.frameCoverage).toEqual({
+    discovered: 131,
+    attempted: 128,
+    accessible: 128,
+    omitted: 3
+  });
+  expect(observed.page.documentScrolls).toHaveLength(128);
+  expect(observed.page.warnings.join(" ")).toContain("limited to 128 of 131 frames");
+});
 
 test("synthetic TrakCare path supports stable MRN search, patient opening, EPR navigation, and dynamic lab observation", async ({ extensionContext }) => {
   const target = await extensionContext.newPage();

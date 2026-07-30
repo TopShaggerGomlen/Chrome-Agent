@@ -139,6 +139,109 @@ const fixtureServer = http.createServer((req, res) => {
     ));
   }
 
+  if (url.pathname === "/cdp-input-required") {
+    return send(res, 200, "text/html", html(
+      "CDP input fallback",
+      `<label for="cdp-urn">URN</label><input id="cdp-urn">
+       <button id="cdp-find" type="button">Find</button>
+       <output id="cdp-state">idle</output>`,
+      `const urn = document.querySelector('#cdp-urn');
+       urn.addEventListener('input', event => {
+         if (!event.isTrusted) urn.value = '';
+       });
+       document.querySelector('#cdp-find').addEventListener('click', event => {
+         document.querySelector('#cdp-state').textContent =
+           event.isTrusted && urn.value === 'SYN-1001' ? 'found' : 'ignored';
+       });`
+    ));
+  }
+
+  if (url.pathname === "/trakcare/workflow-shell") {
+    return send(res, 200, "text/html", html(
+      "TrakCare workflow shell",
+      `<iframe title="navigation" src="/trakcare/utility-frame"></iframe>
+       <iframe title="notifications" src="/trakcare/utility-frame"></iframe>
+       <iframe title="assistant" src="/trakcare/utility-frame"></iframe>
+       <iframe title="document history" src="/trakcare/document-scroll-frame"></iframe>
+       <iframe title="patient workspace" src="/trakcare/workflow-search-frame"></iframe>`
+    ));
+  }
+
+  if (url.pathname === "/trakcare/many-frames") {
+    return send(res, 200, "text/html", html(
+      "TrakCare many frames",
+      Array.from({ length: 130 }, (_, index) =>
+        `<iframe title="frame ${index}" src="/trakcare/utility-frame?index=${index}"></iframe>`).join("")
+    ));
+  }
+
+  if (url.pathname === "/trakcare/utility-frame") {
+    return send(res, 200, "text/html", html(
+      "TrakCare utility frame",
+      `<button type="button">Utility</button>`
+    ));
+  }
+
+  if (url.pathname === "/trakcare/document-scroll-frame") {
+    return send(res, 200, "text/html", html(
+      "Scrollable document history",
+      `<h1>Document history</h1><div style="height:2400px">Long synthetic history</div>`
+    ));
+  }
+
+  if (url.pathname === "/trakcare/workflow-search-frame") {
+    return send(res, 200, "text/html", html(
+      "Patient Episode Search",
+      `<h1>Patient Episode Search</h1>
+       <label for="generated-urn-4821">URN</label>
+       <input id="generated-urn-4821" name="RegistrationNo" type="text">
+       <label for="generated-mrn-4822">MRN :</label>
+       <input id="generated-mrn-4822" name="MedicalRecordNo" type="text">
+       <input id="generated-find-9917" name="FindAction" type="button" value="Find">
+       <section id="workflow-scroll-region" style="height:80px;overflow-y:auto">
+         <div style="height:480px">Scrollable clinical history</div>
+       </section>`
+    ));
+  }
+
+  if (url.pathname === "/trakcare/realistic-search") {
+    const rejectType = url.searchParams.get("rejectType") === "1";
+    const rejectFind = url.searchParams.get("rejectFind") === "1";
+    const prefill = url.searchParams.get("prefill") || "";
+    return send(res, 200, "text/html", html(
+      "Patient Episode Search: synthetic",
+      `<h1>Patient Episode Search</h1>
+       <label for="PAPerson_Find_0-item-RegistrationNo">URN</label>
+       <input id="PAPerson_Find_0-item-RegistrationNo" name="RegistrationNo" autocomplete="off">
+       <label for="PAPerson_Find_0-item-MedicalRecordNo">MRN :</label>
+       <input id="PAPerson_Find_0-item-MedicalRecordNo" name="MedicalRecordNo" autocomplete="off">
+       <button id="PAPerson_Find_0-button-find1" type="button">Find</button>`,
+      `const urn = document.querySelector('#PAPerson_Find_0-item-RegistrationNo');
+       urn.value = ${JSON.stringify(prefill)};
+       urn.addEventListener('input', () => {
+         const count = Number(sessionStorage.getItem('urnTypeCount') || 0) + 1;
+         sessionStorage.setItem('urnTypeCount', String(count));
+         if (${rejectType ? "true" : "false"}) urn.value = '';
+       });
+       document.querySelector('#PAPerson_Find_0-button-find1').addEventListener('click', () => {
+         const count = Number(sessionStorage.getItem('findClickCount') || 0) + 1;
+         sessionStorage.setItem('findClickCount', String(count));
+         if (!${rejectFind ? "true" : "false"} && urn.value === 'SYN-1001') location.href = '/trakcare/realistic-patient-list';
+       });`
+    ));
+  }
+
+  if (url.pathname === "/trakcare/realistic-patient-list") {
+    return send(res, 200, "text/html", html(
+      "Patient List: synthetic",
+      `<h1>Patient List</h1>
+       <output id="urn-type-count"></output>
+       <output id="find-click-count"></output>`,
+      `document.querySelector('#urn-type-count').textContent = sessionStorage.getItem('urnTypeCount') || '0';
+       document.querySelector('#find-click-count').textContent = sessionStorage.getItem('findClickCount') || '0';`
+    ));
+  }
+
   if (url.pathname === "/trakcare/search") {
     return send(res, 200, "text/html", html(
       "Synthetic TrakCare - Patient Episode Search",
@@ -253,6 +356,7 @@ const testState = {
   workflowPlanStarted: 0,
   workflowPlanCompleted: 0,
   workflowVisualPlanCount: 0,
+  workflowGoalOutcomeCalls: 0,
   workflowStopCalls: 0,
   workflowContinueCalls: 0,
   latePlanRejected: false,
@@ -276,6 +380,7 @@ function configureTestState(configuration = {}) {
   testState.workflowPlanStarted = 0;
   testState.workflowPlanCompleted = 0;
   testState.workflowVisualPlanCount = 0;
+  testState.workflowGoalOutcomeCalls = 0;
   testState.workflowStopCalls = 0;
   testState.workflowContinueCalls = 0;
   testState.latePlanRejected = false;
@@ -298,6 +403,7 @@ function publicTestState() {
     workflowPlanStarted: testState.workflowPlanStarted,
     workflowPlanCompleted: testState.workflowPlanCompleted,
     workflowVisualPlanCount: testState.workflowVisualPlanCount,
+    workflowGoalOutcomeCalls: testState.workflowGoalOutcomeCalls,
     workflowStopCalls: testState.workflowStopCalls,
     workflowContinueCalls: testState.workflowContinueCalls,
     latePlanRejected: testState.latePlanRejected,
@@ -414,7 +520,10 @@ const backendServer = http.createServer(async (req, res) => {
         : undefined,
       workbookId: body.workbookId,
       pathAlias: body.pathAlias || "demo",
-      records: Array.from({ length: recordCount }, (_, index) => workflowRecord(`record-redacted-00${index + 1}`, index, workbookRun ? "review" : "patient_search"))
+      records: Array.from({ length: recordCount }, (_, index) => ({
+        ...workflowRecord(`record-redacted-00${index + 1}`, index, workbookRun ? "review" : "patient_search"),
+        ...(testState.scenario.startsWith("deterministic-search") ? { mrn: "SYN-1001" } : {})
+      }))
     };
     return json(res, req, 201, testState.workflowRun);
   }
@@ -436,6 +545,13 @@ const backendServer = http.createServer(async (req, res) => {
       metadata: { ...testState.workflowRun.metadata, firstRecordApproved: true }
     };
     return json(res, req, 200, testState.workflowRun);
+  }
+
+  const goalOutcomeMatch = url.pathname.match(/^\/workflow-runs\/([^/]+)\/records\/([^/]+)\/goals\/([^/]+)\/outcome$/);
+  if (req.method === "POST" && goalOutcomeMatch && testState.workflowRun?.id === goalOutcomeMatch[1]) {
+    testState.workflowGoalOutcomeCalls += 1;
+    testState.workflowRun = { ...testState.workflowRun, revision: testState.workflowRun.revision + 1 };
+    return json(res, req, 200, { run: testState.workflowRun });
   }
 
   const planMatch = url.pathname.match(/^\/workflow-runs\/([^/]+)\/records\/([^/]+)\/plan$/);
@@ -486,6 +602,85 @@ const backendServer = http.createServer(async (req, res) => {
       return json(res, req, 200, workflowStep(testState.workflowRun, {
         done: testState.workflowVisualPlanCount > 0
       }));
+    }
+
+    if (testState.scenario.startsWith("deterministic-search")) {
+      testState.workflowPlanCompleted += 1;
+      const typeStep = {
+        ...workflowStep(testState.workflowRun, { done: false }),
+        planningMode: "deterministic",
+        goal: "patient_search.enter_urn",
+        completesGoal: true,
+        reasonCode: "trakcare_urn_empty",
+        allowVisualFallback: false,
+        action: {
+          type: "type",
+          selector: "#PAPerson_Find_0-item-RegistrationNo",
+          frameId: 0,
+          shadowPath: [],
+          text: "{{URN}}",
+          typingPurpose: "urn",
+          description: "Enter the queued URN in Patient Episode Search."
+        },
+        postcondition: {
+          kind: "field_value_equals_queued_urn",
+          frameId: 0,
+          selector: "#PAPerson_Find_0-item-RegistrationNo",
+          shadowPath: []
+        }
+      };
+      const findStep = {
+        ...workflowStep(testState.workflowRun, { done: false }),
+        planningMode: "deterministic",
+        goal: "patient_search.find",
+        completesGoal: true,
+        reasonCode: "trakcare_urn_matches",
+        allowVisualFallback: false,
+        action: {
+          type: "click",
+          selector: "#PAPerson_Find_0-button-find1",
+          frameId: 0,
+          shadowPath: [],
+          text: "",
+          description: "Find the queued patient."
+        },
+        postcondition: {
+          kind: "page_matches_contract",
+          contractId: "patient_list"
+        }
+      };
+      if (testState.scenario === "deterministic-search-mismatch") {
+        return json(res, req, 200, {
+          ...workflowStep(testState.workflowRun, { done: false }),
+          planningMode: "deterministic",
+          goal: "patient_search.enter_urn",
+          reasonCode: "trakcare_urn_mismatch",
+          allowVisualFallback: false,
+          action: null,
+          postcondition: null
+        });
+      }
+      if (testState.scenario === "deterministic-search-noop-type") return json(res, req, 200, typeStep);
+      if (testState.scenario === "deterministic-search-noop-find") {
+        return json(res, req, 200, testState.workflowPlanCompleted === 1 ? typeStep : findStep);
+      }
+      if (testState.scenario === "deterministic-search-prefilled" && testState.workflowPlanCompleted === 1) {
+        return json(res, req, 200, findStep);
+      }
+      if (testState.scenario === "deterministic-search" && testState.workflowPlanCompleted === 1) {
+        return json(res, req, 200, typeStep);
+      }
+      if ((testState.scenario === "deterministic-search" && testState.workflowPlanCompleted === 2) ||
+          (testState.scenario === "deterministic-search-prefilled" && testState.workflowPlanCompleted === 1)) {
+        return json(res, req, 200, findStep);
+      }
+      testState.workflowRun = {
+        ...testState.workflowRun,
+        records: testState.workflowRun.records.map((item, index) =>
+          index === recordIndex ? { ...item, phase: "review" } : item),
+        revision: testState.workflowRun.revision + 1
+      };
+      return json(res, req, 200, workflowStep(testState.workflowRun, { done: true }));
     }
 
     const records = testState.workflowRun.records.map((record, index) => index === recordIndex ? { ...record, phase: "review" } : record);

@@ -1,3 +1,5 @@
+export { classifyTrakCarePage, planTrakCareNavigation } from "./trakcare-navigation.js";
+
 const WRITE_WORDS = ["save", "update", "submit", "delete", "remove", "approve", "payment", "transfer"];
 
 export const TRAKCARE_ADAPTER_ID = "trakcare-chartbook";
@@ -14,13 +16,13 @@ const PHASE_FIELDS = Object.freeze({
 });
 
 export const TRAKCARE_PHASE_HINTS = Object.freeze({
-  patient_search: "Open the patient episode search and locate the URN field. Type only {{URN}}, search, and verify the patient banner before continuing.",
-  chartbook: "Open Encounter Record and Chartbook. Confirm the patient banner before collecting data.",
+  patient_search: "Open Patient Episode Search, locate the semantic URN field, type only {{URN}}, run Find, open the matching list result, then continue through Episode List.",
+  chartbook: "From Episode List, open Encounter Record and then EPR/Chartbook using observed read-only controls.",
   comorbidities: "Read Active Problems and Anaesthesia Clearance comments. Capture evidence; do not infer diagnoses.",
   laboratory: "Use Lab Results with targeted searches for A1c, urine culture, urine examination, and creatinine. Keep collection/result dates as evidence.",
   radiology: "Open the closest pre-op CT KUB report. Use the separate viewer only for report reading and return to the EMR afterwards.",
   operations: "Read the index operation, prior stone procedures, operation notes, and Anaesthesia Clearance. Never save or update a form.",
-  medications: "Read All Meds and Discharge Meds around the surgery episode without changing prescriptions.",
+  medications: "Read All Meds without changing prescriptions. Use the Priority column to classify discharge medications for the index admission.",
   validation: "Resolve only rule-driven fields, record uncertainty, and request review for any remaining missing evidence."
 });
 

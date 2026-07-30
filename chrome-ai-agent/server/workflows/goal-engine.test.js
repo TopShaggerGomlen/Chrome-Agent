@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import * as workflows from "./index.js";
+import * as trakCare from "./trakcare-adapter.js";
+
+test("contract goal state starts first and later records at the correct Patient Search boundary", () => {
+  const first = { id: "first", mrn: "SYN-1001", surgeryDate: "2026-01-15", queueIndex: 0, phase: "patient_search" };
+  const later = { id: "later", mrn: "SYN-1002", surgeryDate: "2026-01-16", queueIndex: 1, phase: "patient_search" };
+
+  workflows.ensureContractGoalState(first);
+  workflows.ensureContractGoalState(later);
+
+  assert.equal(first.goalState.version, 2);
+  assert.equal(workflows.currentContractGoal(first).id, "patient_search.enter_urn");
+  assert.equal(workflows.currentContractGoal(later).id, "patient_search.return_to_search");
+  assert.match(workflows.currentContractGoal(later).instruction, /Care Provider Review/i);
+  assert.ok(first.goalState.goals.some(goal => goal.id === "medications.discharge_antibiotic"));
+  assert.ok(first.goalState.goals.some(goal => goal.id === "review.prepare"));
+});
+
+test("completing a contract goal advances once and survives rehydration", () => {
+  const record = { id: "first", mrn: "SYN-1001", surgeryDate: "2026-01-15", queueIndex: 0, phase: "patient_search" };
+  workflows.ensureContractGoalState(record);
+
+  workflows.completeContractGoal(record, "patient_search.enter_urn", {
+    pageStateId: "patient_episode_search",
+    postcondition: "field_value_equals_queued_urn",
+  });
+  workflows.ensureContractGoalState(record);
+
+  assert.equal(record.goalState.goals[0].status, "complete");
+  assert.equal(record.goalState.goals[0].completion.pageStateId, "patient_episode_search");
+  assert.equal(workflows.currentContractGoal(record).id, "patient_search.find");
+  assert.equal(record.phase, "patient_search");
+});
+
+test("contract goal outcomes persist failed attempts and advance only after verification", () => {
+  const record = { id: "first", mrn: "SYN-1001", surgeryDate: "2026-01-15", queueIndex: 0, phase: "patient_search" };
+  workflows.ensureContractGoalState(record);
+
+  workflows.recordContractGoalOutcome(record, "patient_search.enter_urn", {
+    status: "failed",
+    method: "dom",
+    reasonCode: "trakcare_urn_value_not_applied",
+    correlationId: "123e4567-e89b-42d3-a456-426614174000",
+    discoveredFrameCount: 9,
+    accessibleFrameCount: 8,
+    observedElementCount: 44,
+    observedFormValueCount: 12
+  });
+  assert.equal(workflows.currentContractGoal(record).id, "patient_search.enter_urn");
+  assert.equal(workflows.currentContractGoal(record).attempts.dom, 1);
+  assert.equal(record.workflowFailures.length, 1);
+  assert.equal(record.workflowFailures[0].goalId, "patient_search.enter_urn");
+  assert.equal(record.workflowFailures[0].reasonCode, "trakcare_urn_value_not_applied");
+  assert.match(record.workflowFailures[0].message, /URN value/i);
+  assert.equal(record.workflowFailures[0].correlationId, "123e4567-e89b-42d3-a456-426614174000");
+  assert.equal(record.workflowFailures[0].discoveredFrameCount, 9);
+  assert.equal(workflows.currentContractGoal(record).failureIds.length, 1);
+
+  workflows.recordContractGoalOutcome(record, "patient_search.enter_urn", {
+    status: "verified",
+    method: "dom",
+    pageStateId: "patient_episode_search",
+    postcondition: "field_value_equals_queued_urn",
+  });
+  assert.equal(workflows.currentContractGoal(record).id, "patient_search.find");
+  assert.throws(() => workflows.recordContractGoalOutcome(record, "patient_search.enter_urn", {
+    status: "failed",
+    method: "dom",
+    reasonCode: "workflow_observation_unchanged"
+  }), /not active/i);
+});
+
+test("deterministic page evidence reconciles only safe Patient Search goals", () => {
+  const first = { id: "first", queueIndex: 0, phase: "queued" };
+  workflows.ensureContractGoalState(first);
+
+  const reconciled = workflows.reconcileContractGoalEvidence(first, {
+    pageStateId: "patient_episode_search",
+    decisionGoalId: "patient_search.find",
+    reasonCode: "trakcare_urn_matches"
+  });
+  assert.equal(reconciled, true);
+  assert.equal(workflows.currentContractGoal(first).id, "patient_search.find");
+  assert.equal(first.goalState.goals[0].completion.method, "observation");
+
+  const later = { id: "later", queueIndex: 1, phase: "queued" };
+  workflows.ensureContractGoalState(later);
+  assert.equal(workflows.currentContractGoal(later).id, "patient_search.return_to_search");
+  assert.equal(workflows.reconcileContractGoalEvidence(later, {
+    pageStateId: "patient_episode_search"
+  }), true);
+  assert.equal(workflows.currentContractGoal(later).id, "patient_search.enter_urn");
+
+  assert.equal(workflows.reconcileContractGoalEvidence(later, {
+    pageStateId: "patient_list",
+    decisionGoalId: "patient_search.open_patient"
+  }), false);
+  assert.equal(workflows.currentContractGoal(later).id, "patient_search.enter_urn");
+});
+
+test("field evidence completes only the active extraction goal", () => {
+  const record = { id: "fields", queueIndex: 0, phase: "queued" };
+  workflows.ensureContractGoalState(record);
+  for (const goalId of [
+    "patient_search.enter_urn",
+    "patient_search.find",
+    "patient_search.open_patient",
+    "chartbook.open_episode",
+    "chartbook.open_encounter_record",
+    "chartbook.open_epr"
+  ]) {
+    workflows.completeContractGoal(record, goalId, { method: "test" });
+  }
+  assert.equal(workflows.currentContractGoal(record).id, "comorbidities.active_problems");
+
+  assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"]), false);
+  assert.equal(workflows.currentContractGoal(record).id, "comorbidities.active_problems");
+  assert.deepEqual(workflows.currentContractGoal(record).resolvedFieldIds, ["K", "M"]);
+
+  assert.equal(workflows.recordContractFieldEvidence(record, ["N", "V", "W"]), true);
+  assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
+  assert.throws(() => workflows.recordContractFieldEvidence(record, ["AA"]), /not part of active goal/i);
+});
+
+test("recognized destination pages advance navigation goals without brittle selectors", () => {
+  const record = { id: "navigation", queueIndex: 0, phase: "queued" };
+  workflows.ensureContractGoalState(record);
+  workflows.completeContractGoal(record, "patient_search.enter_urn", { method: "test" });
+  workflows.completeContractGoal(record, "patient_search.find", { method: "test" });
+  assert.equal(workflows.currentContractGoal(record).id, "patient_search.open_patient");
+  assert.equal(workflows.reconcileContractGoalEvidence(record, {
+    pageStateId: "episode_list"
+  }), true);
+  assert.equal(workflows.currentContractGoal(record).id, "chartbook.open_episode");
+});
+
+test("TrakCare page classification uses titles and structural evidence without generated ids", () => {
+  assert.deepEqual(
+    trakCare.classifyTrakCarePage({ title: "Laboratory Results (List) [All]: synthetic", chunks: [], elements: [] }),
+    { id: "laboratory_results", confidence: 1, matchedBy: "title" },
+  );
+  assert.deepEqual(
+    trakCare.classifyTrakCarePage({
+      title: "TrakCare",
+      chunks: [{ text: "Operative Forms All Episodes" }],
+      elements: [{ selector: "#generated-9842", text: "Anaesthesia Clearance", tag: "a" }],
+    }),
+    { id: "operative_forms", confidence: 0.75, matchedBy: "structure" },
+  );
+  assert.equal(trakCare.classifyTrakCarePage({ title: "Unrelated", chunks: [], elements: [] }), null);
+});

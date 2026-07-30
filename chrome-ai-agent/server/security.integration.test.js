@@ -215,6 +215,188 @@ test("OpenAI sign-in settings accept only the supported GPT-5.6 models", async (
   }
 });
 
+test("recognized Patient Episode Search bypasses the provider and returns a verified deterministic action", async () => {
+  const server = await startServer();
+  const fakeOllama = await startFakeOllama();
+  try {
+    const pairResponse = await fetch(`${server.baseUrl}/pair`, {
+      method: "POST",
+      headers: { Origin: extensionOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ extensionId, pairingCode: server.pairingCode })
+    });
+    const { backendToken } = await pairResponse.json();
+    const headers = {
+      Origin: extensionOrigin,
+      Authorization: `Bearer ${backendToken}`,
+      "Content-Type": "application/json"
+    };
+    await fetch(`${server.baseUrl}/settings`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "gpt_oss_20b_ollama",
+        baseUrl: fakeOllama.baseUrl,
+        model: "fake-local-model"
+      })
+    });
+    const run = await fetch(`${server.baseUrl}/workflow-runs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        profileId: "urolithiasis-v3",
+        provider: "gpt_oss_20b_ollama",
+        queue: "SYN-1001,2026-01-10,deterministic-search"
+      })
+    }).then(response => response.json());
+    assert.equal(run.metadata.workflowEngine, "contract-v2");
+    assert.equal(run.records[0].goalState.version, 2);
+    assert.equal(run.records[0].goalState.currentGoalId, "patient_search.enter_urn");
+
+    const patientSearchContext = value => ({
+      fullPage: {
+        title: "Patient Episode Search: synthetic",
+        url: "https://fixture.invalid/search",
+        elements: [
+          {
+            frameId: 0,
+            selector: "#PAPerson_Find_0-item-RegistrationNo",
+            shadowPath: [],
+            tag: "input",
+            role: "textbox",
+            type: "text",
+            text: "URN",
+            label: "URN",
+            name: "RegistrationNo"
+          },
+          {
+            frameId: 0,
+            selector: "#PAPerson_Find_0-button-find1",
+            shadowPath: [],
+            tag: "button",
+            role: "button",
+            type: "",
+            text: "Find",
+            ariaLabel: "Find"
+          }
+        ],
+        formValues: [{
+          frameId: 0,
+          selector: "#PAPerson_Find_0-item-RegistrationNo",
+          shadowPath: [],
+          label: "URN",
+          name: "RegistrationNo",
+          value
+        }],
+        chunks: []
+      }
+    });
+    const planWithUrn = (value, visualContext) => fetch(
+      `${server.baseUrl}/workflow-runs/${run.id}/records/deterministic-search/plan`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          context: patientSearchContext(value),
+          ...(visualContext ? { visualContext } : {})
+        })
+      }
+    );
+    const response = await planWithUrn("");
+
+    assert.equal(response.status, 200);
+    const step = await response.json();
+    assert.equal(step.planningMode, "deterministic");
+    assert.equal(step.goal, "patient_search.enter_urn");
+    assert.equal(step.action.type, "type");
+    assert.equal(step.action.text, "{{URN}}");
+    assert.equal(step.action.typingPurpose, "urn");
+    assert.deepEqual(step.postcondition, {
+      kind: "field_value_equals_queued_urn",
+      frameId: 0,
+      selector: "#PAPerson_Find_0-item-RegistrationNo",
+      shadowPath: []
+    });
+    assert.equal(fakeOllama.requestCount(), 0);
+    assert.equal(JSON.stringify({
+      action: step.action,
+      postcondition: step.postcondition,
+      reasonCode: step.reasonCode
+    }).includes("SYN-1001"), false);
+
+    const outcomeResponse = await fetch(
+      `${server.baseUrl}/workflow-runs/${run.id}/records/deterministic-search/goals/patient_search.enter_urn/outcome`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          status: "verified",
+          method: "dom",
+          pageStateId: "patient_episode_search",
+          postcondition: "field_value_equals_queued_urn"
+        })
+      }
+    );
+    assert.equal(outcomeResponse.status, 200);
+    const outcome = await outcomeResponse.json();
+    assert.equal(outcome.run.records[0].goalState.currentGoalId, "patient_search.find");
+
+    const matchingResponse = await planWithUrn("SYN-1001");
+    assert.equal(matchingResponse.status, 200);
+    const matchingStep = await matchingResponse.json();
+    assert.equal(matchingStep.goal, "patient_search.find");
+    assert.equal(matchingStep.action.type, "click");
+    assert.equal(matchingStep.postcondition.contractId, "patient_list");
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    const prefilledRun = await fetch(`${server.baseUrl}/workflow-runs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        profileId: "urolithiasis-v3",
+        provider: "gpt_oss_20b_ollama",
+        queue: "SYN-1001,2026-01-10,prefilled-search"
+      })
+    }).then(response => response.json());
+    const prefilledResponse = await fetch(
+      `${server.baseUrl}/workflow-runs/${prefilledRun.id}/records/prefilled-search/plan`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ context: patientSearchContext("SYN-1001") })
+      }
+    );
+    assert.equal(prefilledResponse.status, 200);
+    const prefilledStep = await prefilledResponse.json();
+    assert.equal(prefilledStep.goal, "patient_search.find");
+    assert.equal(prefilledStep.run.records[0].goalState.currentGoalId, "patient_search.find");
+    assert.equal(prefilledStep.run.records[0].goalState.goals[0].completion.method, "observation");
+
+    const mismatchResponse = await planWithUrn("SYN-9999");
+    assert.equal(mismatchResponse.status, 200);
+    const mismatchStep = await mismatchResponse.json();
+    assert.equal(mismatchStep.action, null);
+    assert.equal(mismatchStep.reasonCode, "trakcare_urn_mismatch");
+    assert.equal(mismatchStep.allowVisualFallback, false);
+    assert.equal(fakeOllama.requestCount(), 0);
+    assert.equal(JSON.stringify({
+      action: mismatchStep.action,
+      postcondition: mismatchStep.postcondition,
+      reasonCode: mismatchStep.reasonCode
+    }).includes("SYN-9999"), false);
+
+    const visualMismatchResponse = await planWithUrn("SYN-9999", { invalid: true });
+    assert.equal(visualMismatchResponse.status, 200);
+    const visualMismatchStep = await visualMismatchResponse.json();
+    assert.equal(visualMismatchStep.action, null);
+    assert.equal(visualMismatchStep.reasonCode, "trakcare_urn_mismatch");
+    assert.equal(visualMismatchStep.allowVisualFallback, false);
+    assert.equal(fakeOllama.requestCount(), 0);
+  } finally {
+    await fakeOllama.close();
+    await server.close();
+  }
+});
+
 test("workflow routes use the provider driver contract, strict action protocol, budgets, and diagnostics", async () => {
   const server = await startServer();
   const fakeOllama = await startFakeOllama();
@@ -250,14 +432,36 @@ test("workflow routes use the provider driver contract, strict action protocol, 
     const run = await createResponse.json();
     const planUrl = `${server.baseUrl}/workflow-runs/${run.id}/records/route-record/plan`;
     const context = { fullPage: { url: "http://fixture.test/record", title: "Record", chunks: [
-      { chunkId: "one", text: "Initial evidence." },
+      { chunkId: "one", text: "Initial evidence for queued URN 12345." },
       { chunkId: "stable", text: "UNCHANGED_REGION_SENTINEL" }
-    ], elements: [], formValues: [] } };
+    ], elements: [], formValues: [{
+      selector: "#urn",
+      frameId: 0,
+      label: "URN",
+      name: "RegistrationNo",
+      value: "12345"
+    }], scroll: { scrollTop: 0, viewportHeight: 800, documentHeight: 800, atBottom: true },
+    scrollableRegions: [{
+      selector: "#clinical-results",
+      frameId: 3,
+      shadowPath: [],
+      vertical: true,
+      scrollTop: 0,
+      clientHeight: 600,
+      scrollHeight: 2200,
+      atBottom: false
+    }] } };
     const planResponse = await fetch(planUrl, { method: "POST", headers, body: JSON.stringify({ provider: "gpt_oss_20b_ollama", context }) });
     assert.equal(planResponse.status, 200);
     const plan = await planResponse.json();
-    assert.equal(plan.action, null);
+    assert.equal(plan.action.type, "scroll");
+    assert.equal(plan.action.selector, "#clinical-results");
+    assert.equal(plan.completesGoal, false);
+    assert.equal(plan.postcondition.kind, "scroll_position_changed");
     assert.equal("actions" in plan, false);
+    assert.equal(plan.goal, "patient_search.enter_urn");
+    assert.match(JSON.stringify(fakeOllama.lastRequest()), /patient_search\.enter_urn/);
+    assert.doesNotMatch(JSON.stringify(fakeOllama.lastRequest()), /12345/);
 
     const diagnosticsResponse = await fetch(`${server.baseUrl}/workflow-runs/${run.id}/diagnostics`, { headers });
     const diagnostics = await diagnosticsResponse.json();
@@ -265,6 +469,16 @@ test("workflow routes use the provider driver contract, strict action protocol, 
     assert.equal(diagnostics.outputTokens, 3);
     assert.ok(diagnostics.cacheHits >= 0);
     assert.match(diagnostics.runId, /^sha256:/);
+    const diagnosticsExportResponse = await fetch(
+      `${server.baseUrl}/workflow-runs/${run.id}/diagnostics.json`,
+      { headers }
+    );
+    assert.equal(diagnosticsExportResponse.status, 200);
+    assert.match(diagnosticsExportResponse.headers.get("content-disposition") || "", /attachment/i);
+    const diagnosticsExport = await diagnosticsExportResponse.json();
+    assert.equal(diagnosticsExport.schemaVersion, 1);
+    assert.ok(diagnosticsExport.events.length);
+    assert.equal(JSON.stringify(diagnosticsExport).includes("12345"), false);
 
     const hostileEventResponse = await fetch(`${server.baseUrl}/workflow-runs/${run.id}/diagnostics/events`, {
       method: "POST",

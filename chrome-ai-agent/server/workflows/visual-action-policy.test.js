@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { validateVisualWorkflowAction } from "./visual-action-policy.js";
+
+const visualContext = {
+  captureId: "capture-1",
+  contentWidth: 1200,
+  contentHeight: 900
+};
+const options = {
+  profile: { adapterId: "trakcare-chartbook" },
+  phase: "patient_search",
+  provider: "openai_signin_codex"
+};
+const allowed = {
+  type: "visualType",
+  selector: "",
+  text: "{{URN}}",
+  description: "Patient Episode Search URN field",
+  frameId: 0,
+  shadowPath: [],
+  x: 350,
+  y: 88,
+  coordinateSpace: "document-css-px",
+  captureId: "capture-1"
+};
+
+test("visual URN typing is allowed only under the complete narrow policy", () => {
+  assert.equal(validateVisualWorkflowAction(allowed, visualContext, options).reasons.length, 0);
+  assert.ok(validateVisualWorkflowAction({ ...allowed, text: "SYN-1001" }, visualContext, options).reasons.length);
+  assert.ok(validateVisualWorkflowAction({ ...allowed, description: "Password field" }, visualContext, options).reasons.length);
+  assert.ok(validateVisualWorkflowAction(allowed, visualContext, { ...options, phase: "laboratory" }).reasons.length);
+  assert.ok(validateVisualWorkflowAction({ ...allowed, captureId: "wrong" }, visualContext, options).reasons.length);
+});

@@ -98,6 +98,14 @@ test("diagnostics keep only allowlisted non-PHI fields", () => {
     inputTokens: 12,
     visualFallback: true,
     tileCount: 3,
+    planningMode: "deterministic",
+    reasonCode: "trakcare_urn_empty",
+    postconditionResult: "verified",
+    discoveredFrameCount: 7,
+    accessibleFrameCount: 6,
+    observedElementCount: 42,
+    observedFormValueCount: 9,
+    cdpFallback: false,
     prompt: "MRN 123456",
     url: "https://hospital/patient/123456",
     selector: "#patient-123456"
@@ -105,6 +113,14 @@ test("diagnostics keep only allowlisted non-PHI fields", () => {
   assert.equal(sanitized.inputTokens, 12);
   assert.equal(sanitized.visualFallback, true);
   assert.equal(sanitized.tileCount, 3);
+  assert.equal(sanitized.planningMode, "deterministic");
+  assert.equal(sanitized.reasonCode, "trakcare_urn_empty");
+  assert.equal(sanitized.postconditionResult, "verified");
+  assert.equal(sanitized.discoveredFrameCount, 7);
+  assert.equal(sanitized.accessibleFrameCount, 6);
+  assert.equal(sanitized.observedElementCount, 42);
+  assert.equal(sanitized.observedFormValueCount, 9);
+  assert.equal(sanitized.cdpFallback, false);
   assert.equal("prompt" in sanitized, false);
   assert.equal("url" in sanitized, false);
   assert.equal("selector" in sanitized, false);
@@ -115,13 +131,22 @@ test("diagnostics keep only allowlisted non-PHI fields", () => {
     phase: "patient-123456",
     provider: "provider-123456",
     model: "model-for-123456",
-    actionType: "patient-123456"
+    actionType: "patient-123456",
+    planningMode: "patient-123456",
+    reasonCode: "patient-123456",
+    postconditionResult: "patient-123456"
   });
   assert.equal(JSON.stringify(hostileAllowedFields).includes("123456"), false);
   assert.match(hostileAllowedFields.model, /^sha256:/);
 
   const registry = new DiagnosticsRegistry();
   registry.record("run_test", sanitized);
-  assert.equal(registry.summary("run_test").eventCount, 1);
-  assert.equal(JSON.stringify(registry.summary("run_test")).includes("123456"), false);
+  const summary = registry.summary("run_test");
+  assert.equal(summary.eventCount, 1);
+  assert.equal(summary.latest.planningMode, "deterministic");
+  assert.equal(summary.latest.reasonCode, "trakcare_urn_empty");
+  assert.equal(summary.latest.postconditionResult, "verified");
+  assert.equal(registry.events("run_test").length, 1);
+  assert.equal(registry.events("run_test")[0].reasonCode, "trakcare_urn_empty");
+  assert.equal(JSON.stringify(summary).includes("123456"), false);
 });

@@ -19,7 +19,18 @@ import {
   UROLITHIASIS_FIELD_SCHEMA,
   UROLITHIASIS_PROFILE_ID,
   validateUrolithiasisRecord,
-  assessUrolithiasisReview
+  assessUrolithiasisReview,
+  ensureContractGoalState,
+  recordContractGoalOutcome,
+  currentContractGoal,
+  reconcileContractGoalEvidence,
+  planContractExploration,
+  recordContractFieldEvidence,
+  fieldContractsForGoal,
+  completeContractGoal,
+  planWorkflowPostcondition,
+  validateVisualWorkflowAction,
+  validateTrakCareTypingTarget
 } from "./workflows/index.js";
 import { WorkflowContextCache, workflowContextKey } from "./workflows/context-cache.js";
 import { assertPhaseFieldAllowed, assertSingleWorkflowAction } from "./workflows/workflow-protocol.js";
@@ -96,8 +107,10 @@ const MAX_ACTIONS = 5;
 const MAX_FILES = 5;
 const MAX_FILE_CONTENT_CHARS = 12000;
 const MAX_TOTAL_FILE_CHARS = 30000;
-const MAX_PAGE_ELEMENTS = 360;
-const MAX_PAGE_CHUNKS = 60;
+const MAX_PAGE_ELEMENTS = 720;
+const MAX_PAGE_FORM_VALUES = 360;
+const MAX_PAGE_CHUNKS = 96;
+const MAX_PAGE_FRAMES = 128;
 const MAX_AX_FRAMES = 8;
 const MAX_AX_NODES = 120;
 
@@ -234,6 +247,14 @@ const VISUAL_CLICK_ACTION_SCHEMA = {
     captureId: JSON_STRING
   }
 };
+const VISUAL_TYPE_ACTION_SCHEMA = {
+  ...VISUAL_CLICK_ACTION_SCHEMA,
+  properties: {
+    ...VISUAL_CLICK_ACTION_SCHEMA.properties,
+    type: { type: "string", enum: ["visualType"] },
+    text: { type: "string", enum: ["{{URN}}"] }
+  }
+};
 const AGENT_RESPONSE_FORMAT = {
   type: "json_schema",
   name: "agent_action_plan",
@@ -322,7 +343,7 @@ const WORKFLOW_RESPONSE_FORMAT = {
       reply: JSON_STRING,
       done: { type: "boolean" },
       phase: JSON_STRING,
-      action: { anyOf: [COLLECTION_ACTION_SCHEMA, VISUAL_CLICK_ACTION_SCHEMA, { type: "null" }] },
+      action: { anyOf: [COLLECTION_ACTION_SCHEMA, VISUAL_CLICK_ACTION_SCHEMA, VISUAL_TYPE_ACTION_SCHEMA, { type: "null" }] },
       fields: { type: "array", items: WORKFLOW_FIELD_SCHEMA },
       warnings: JSON_STRING_ARRAY
     }
@@ -413,7 +434,10 @@ function normalizePageElement(element) {
     placeholder: safeText(source.placeholder, 300),
     name: safeText(source.name, 180),
     ariaLabel: safeText(source.ariaLabel, 300),
+    valueText: safeText(source.valueText, 180),
+    controlKind: safeText(source.controlKind, 40),
     disabled: Boolean(source.disabled),
+    readOnly: Boolean(source.readOnly),
     sensitive: Boolean(source.sensitive)
   };
 }
@@ -477,11 +501,47 @@ function normalizePage(page) {
     title: safeText(source.title, 300),
     timestamp: safeText(source.timestamp, 80),
     text: safeAttachmentText(source.text, 24000),
-    frames: Array.isArray(source.frames) ? source.frames.slice(0, 80) : [],
+    frames: Array.isArray(source.frames) ? source.frames.slice(0, MAX_PAGE_FRAMES) : [],
     elements,
-    formValues: Array.isArray(source.formValues) ? source.formValues.slice(0, 200) : [],
+    formValues: Array.isArray(source.formValues) ? source.formValues.slice(0, MAX_PAGE_FORM_VALUES) : [],
     chunks,
+    scrollableRegions: Array.isArray(source.scrollableRegions)
+      ? source.scrollableRegions.slice(0, 256).map(region => ({
+        selector: safeText(region?.selector, 500),
+        frameId: Number.isFinite(region?.frameId) ? region.frameId : 0,
+        shadowPath: normalizeShadowPath(region?.shadowPath),
+        vertical: Boolean(region?.vertical),
+        horizontal: Boolean(region?.horizontal),
+        scrollTop: Math.max(0, Number(region?.scrollTop) || 0),
+        scrollLeft: Math.max(0, Number(region?.scrollLeft) || 0),
+        scrollHeight: Math.max(0, Number(region?.scrollHeight) || 0),
+        scrollWidth: Math.max(0, Number(region?.scrollWidth) || 0),
+        clientHeight: Math.max(0, Number(region?.clientHeight) || 0),
+        clientWidth: Math.max(0, Number(region?.clientWidth) || 0),
+        atTop: Boolean(region?.atTop),
+        atBottom: Boolean(region?.atBottom)
+      })).filter(region => region.selector)
+      : [],
+    frameCoverage: {
+      discovered: Math.max(0, Math.floor(Number(source.frameCoverage?.discovered) || 0)),
+      attempted: Math.max(0, Math.floor(Number(source.frameCoverage?.attempted) || 0)),
+      accessible: Math.max(0, Math.floor(Number(source.frameCoverage?.accessible) || 0)),
+      omitted: Math.max(0, Math.floor(Number(source.frameCoverage?.omitted) || 0))
+    },
     scroll: source.scroll && typeof source.scroll === "object" ? source.scroll : {},
+    documentScrolls: Array.isArray(source.documentScrolls)
+      ? source.documentScrolls.slice(0, MAX_PAGE_FRAMES).map(scroll => ({
+        frameId: Number.isFinite(scroll?.frameId) ? scroll.frameId : 0,
+        scrollTop: Math.max(0, Number(scroll?.scrollTop) || 0),
+        scrollLeft: Math.max(0, Number(scroll?.scrollLeft) || 0),
+        documentHeight: Math.max(0, Number(scroll?.documentHeight) || 0),
+        documentWidth: Math.max(0, Number(scroll?.documentWidth) || 0),
+        viewportHeight: Math.max(0, Number(scroll?.viewportHeight) || 0),
+        viewportWidth: Math.max(0, Number(scroll?.viewportWidth) || 0),
+        atTop: Boolean(scroll?.atTop),
+        atBottom: Boolean(scroll?.atBottom)
+      }))
+      : [],
     warnings: Array.isArray(source.warnings) ? source.warnings.map(warning => safeText(warning, 500)).filter(Boolean).slice(0, 60) : [],
     screenshot,
     accessibility
@@ -1201,7 +1261,12 @@ function validateCollectionActions(actions, page) {
       validActions.push(attachRisk({
         type,
         direction: ["up", "down", "top", "bottom"].includes(action.direction) ? action.direction : "down",
-        pixels: Math.min(Math.max(Number(action.pixels) || 900, 100), 3000)
+        pixels: Math.min(Math.max(Number(action.pixels) || 900, 100), 3000),
+        frameId: Number.isFinite(action.frameId) ? action.frameId : 0,
+        ...(action.selector ? {
+          selector: safeText(action.selector, 500),
+          shadowPath: normalizeShadowPath(action.shadowPath)
+        } : {})
       }, { riskLabel: "safe", riskReasons: [] }));
       continue;
     }
@@ -1271,58 +1336,29 @@ function validateCollectionActions(actions, page) {
   return { validActions, blockedActions };
 }
 
-function validateWorkflowAction(action, page, visualContext) {
+function validateWorkflowAction(action, page, visualContext, options = {}) {
   if (!action) return { validActions: [], blockedActions: [] };
-  if (action.type !== "visualClick") return validateCollectionActions([action], page);
-
-  const normalized = {
-    type: "visualClick",
-    selector: "",
-    text: "",
-    direction: "",
-    pixels: 0,
-    ms: 0,
-    name: "",
-    url: "",
-    description: safeText(action.description, 500),
-    frameId: 0,
-    shadowPath: [],
-    x: Number(action.x),
-    y: Number(action.y),
-    coordinateSpace: String(action.coordinateSpace || ""),
-    captureId: String(action.captureId || "")
-  };
-  const reasons = [];
-  if (!visualContext) reasons.push("Visual clicks require a validated full-page capture.");
-  if (!normalized.description) reasons.push("Visual clicks require a target description.");
-  if (action.selector || action.text || action.frameId || (action.shadowPath || []).length) {
-    reasons.push("Visual clicks cannot include selector, text, frame, or shadow targets.");
+  if (!["visualClick", "visualType"].includes(action.type)) {
+    const validation = validateCollectionActions([action], page);
+    if (action.type !== "type" || options.profile?.adapterId !== "trakcare-chartbook") return validation;
+    const typing = validateTrakCareTypingTarget(action, page, options);
+    if (!typing.allowed) {
+      return {
+        validActions: [],
+        blockedActions: [{
+          action: attachRisk(action, { riskLabel: "blocked", riskReasons: [typing.reason] }),
+          reason: typing.reason
+        }]
+      };
+    }
+    validation.validActions = validation.validActions.map(candidate => ({
+      ...candidate,
+      typingPurpose: typing.purpose
+    }));
+    return validation;
   }
-  if (
-    normalized.coordinateSpace !== "document-css-px" ||
-    !Number.isFinite(normalized.x) ||
-    !Number.isFinite(normalized.y)
-  ) {
-    reasons.push("Visual clicks require finite document CSS coordinates.");
-  }
-  if (visualContext && normalized.captureId !== visualContext.captureId) {
-    reasons.push("Visual click capture ID does not match the supplied visual context.");
-  }
-  if (
-    visualContext &&
-    (normalized.x < 0 || normalized.y < 0 ||
-      normalized.x >= visualContext.contentWidth || normalized.y >= visualContext.contentHeight)
-  ) {
-    reasons.push("Visual click coordinates are outside the captured page.");
-  }
-  const riskText = [normalized.type, normalized.description].join(" ").toLowerCase();
-  if (
-    containsAnyWord(riskText, SENSITIVE_WORDS) ||
-    containsAnyWord(riskText, HIGH_RISK_WORDS) ||
-    containsAnyWord(riskText, WRITE_ACTION_WORDS)
-  ) {
-    reasons.push("Visual target description is sensitive, high-risk, destructive, or write-like.");
-  }
+  const { normalized, reasons, visualType } =
+    validateVisualWorkflowAction(action, visualContext, options);
   if (reasons.length) {
     const blocked = attachRisk(normalized, { riskLabel: "blocked", riskReasons: reasons });
     return { validActions: [], blockedActions: [{ action: blocked, reason: reasons.join(" ") }] };
@@ -1330,7 +1366,7 @@ function validateWorkflowAction(action, page, visualContext) {
   return {
     validActions: [attachRisk(normalized, {
       riskLabel: "caution",
-      riskReasons: ["Visual coordinate target requires a fresh full-page verification and preview before clicking."]
+      riskReasons: [`Visual coordinate target requires a fresh full-page verification and preview before ${visualType ? "typing" : "clicking"}.`]
     })],
     blockedActions: []
   };
@@ -1395,29 +1431,40 @@ function redactWorkflowText(value, record) {
   return text;
 }
 
+function redactQueuedUrn(value, record) {
+  const text = String(value || "");
+  return record?.mrn ? text.replaceAll(String(record.mrn), "[REDACTED_URN]") : text;
+}
+
 function cloudSafeWorkflowPage(page, record, redactIdentifiers) {
-  if (!redactIdentifiers) return page;
+  const redactText = redactIdentifiers
+    ? value => redactWorkflowText(value, record)
+    : value => redactQueuedUrn(value, record);
+  const identifierFieldPattern = redactIdentifiers
+    ? /(?:mrn|urn|registrationno|medicalrecordno|patient name|date of birth|dob)/i
+    : /(?:mrn|urn|registrationno|medicalrecordno)/i;
   return {
     ...page,
-    url: redactWorkflowText(page.url, record),
-    title: redactWorkflowText(page.title, record),
-    chunks: (page.chunks || []).map(chunk => ({ ...chunk, text: redactWorkflowText(chunk.text, record) })),
+    url: redactText(page.url),
+    title: redactText(page.title),
+    chunks: (page.chunks || []).map(chunk => ({ ...chunk, text: redactText(chunk.text) })),
     formValues: (page.formValues || [])
-      .filter(value => !/(?:mrn|urn|patient name|date of birth|dob)/i.test([value.label, value.name, value.placeholder].join(" ")))
-      .map(value => ({ ...value, value: redactWorkflowText(value.value, record) })),
+      .filter(value => !identifierFieldPattern.test([value.label, value.name, value.placeholder].join(" ")))
+      .map(value => ({ ...value, value: redactText(value.value) })),
     elements: (page.elements || []).map(element => ({
       ...element,
-      text: redactWorkflowText(element.text, record),
-      label: redactWorkflowText(element.label, record),
-      placeholder: redactWorkflowText(element.placeholder, record),
-      ariaLabel: redactWorkflowText(element.ariaLabel, record)
+      text: redactText(element.text),
+      label: redactText(element.label),
+      placeholder: redactText(element.placeholder),
+      ariaLabel: redactText(element.ariaLabel)
     }))
   };
 }
 
-function buildWorkflowPrompt({ profile, record, page, redactIdentifiers = false, visualContext = null }) {
+function buildWorkflowPrompt({ profile, record, page, goal = null, pageState = null, redactIdentifiers = false, visualContext = null }) {
   const adapter = workflowAdapterFor(profile);
   const phaseFieldIds = adapter.phaseFieldIds(profile, record.phase, Object.keys(UROLITHIASIS_FIELD_SCHEMA));
+  const activeFieldIds = goal ? goal.fieldIds : phaseFieldIds;
   const instructions = [
     "You are the planning and evidence-extraction engine for a read-only browser workflow.",
     "Return only the required JSON object.",
@@ -1425,17 +1472,21 @@ function buildWorkflowPrompt({ profile, record, page, redactIdentifiers = false,
       ? "A full-page visual fallback is attached. Use it only to locate a navigation target; do not use pixels as clinical field evidence."
       : "Use only selectors, frame IDs, and shadow paths from the supplied page controls.",
     visualContext
-      ? "For an image-only navigation target, return visualClick with document CSS coordinates, the supplied captureId, and a precise read-only description. Never use visual coordinates for typing, submitting, extracting, saving, updating, or destructive actions."
+      ? "For an image-only navigation target, return visualClick with document CSS coordinates, the supplied captureId, and a precise read-only description. Apart from the separately constrained Patient Search URN exception, never use visual coordinates for typing, submitting, extracting, saving, updating, or destructive actions."
       : "Do not request screenshots. Use selector-based navigation from the supplied controls.",
+    visualContext && record.phase === "patient_search"
+      ? "Only if the Patient Search URN input is visible but absent from supplied controls, visualType may target it with text exactly {{URN}}. Never use visualType for any other field or phase."
+      : "Visual typing is not allowed in this phase.",
     "The current workflow is sensitive: do not request passwords, secrets, write controls, Save, Update, Submit, or destructive actions.",
     "Only emit a field when direct visible evidence supports it. Include a concise evidence snippet and source name for every found field.",
     "Use ISO dates (YYYY-MM-DD), booleans as 0 or 1, and N/A only when the workflow rule explicitly permits it.",
     "When searching for the patient, use the literal text {{URN}} rather than requesting or reproducing the patient identifier.",
-    "Do not infer missing values. When the patient workflow is done, emit an unresolved entry with a concrete reason for every allowed field still lacking evidence.",
+    "Do not infer missing values. After the current goal's searches and scroll regions are exhausted, emit an unresolved entry with a concrete reason for every current-goal field still lacking evidence; do not wait until the entire patient workflow is done.",
     "Return exactly one browser action in action, or null. After navigation, wait for the next observation instead of batching follow-up clicks.",
+    "Scrollable regions are supplied with stable selector/frame metadata. Scroll incrementally inside the most relevant unfinished region before concluding that evidence or navigation controls are absent.",
     `Adapter guidance for this phase: ${adapter.phaseInstruction(profile, record.phase)}`,
     `Allowed phases: ${profile.phases.join(", ")}.`,
-    `Field IDs relevant to this phase: ${phaseFieldIds.join(", ")}.`
+    `Field IDs allowed for the current goal: ${activeFieldIds.join(", ") || "(none; navigate only)"}.`
   ].join("\n");
 
   const safePage = cloudSafeWorkflowPage(page, record, redactIdentifiers);
@@ -1446,6 +1497,17 @@ function buildWorkflowPrompt({ profile, record, page, redactIdentifiers = false,
   const input = JSON.stringify({
     profile: { id: profile.id, version: profile.version, phase: record.phase, mode: profile.mode },
     patient: { recordId: record.id, surgeryDate: record.surgeryDate },
+    goal: goal ? {
+      id: goal.id,
+      phase: goal.phase,
+      instruction: goal.instruction,
+      pageStates: goal.pageStates,
+      fieldIds: goal.fieldIds,
+      fieldContracts: fieldContractsForGoal(goal),
+      attempts: goal.attempts,
+      exploration: goal.exploration
+    } : null,
+    pageState,
     knownFields,
     page: {
       contextMode: safePage.contextMode || "full",
@@ -1454,6 +1516,9 @@ function buildWorkflowPrompt({ profile, record, page, redactIdentifiers = false,
       chunks: (safePage.chunks || []).slice(0, 8),
       elements: (safePage.elements || []).slice(0, 80),
       formValues: (safePage.formValues || []).slice(0, 24),
+      scroll: safePage.scroll || {},
+      documentScrolls: (safePage.documentScrolls || []).slice(0, 128),
+      scrollableRegions: (safePage.scrollableRegions || []).slice(0, 64),
       warnings: safePage.warnings || []
     },
     ...(visualContext ? {
@@ -1540,6 +1605,25 @@ function applyWorkflowFieldUpdates(record, fields, allowedFieldIds = Object.keys
   }
 
   return updates;
+}
+
+function advanceTerminalContractGoals(record) {
+  let goal = currentContractGoal(record);
+  if (goal?.id === "validation.apply_rules") {
+    applyUrolithiasisRules(record);
+    completeContractGoal(record, goal.id, {
+      method: "deterministic_rules",
+      postcondition: "workflow_rules_applied"
+    });
+    goal = currentContractGoal(record);
+  }
+  if (goal?.id !== "review.prepare") return { done: false, validation: assessUrolithiasisReview(record) };
+  const validation = assessUrolithiasisReview(record);
+  completeContractGoal(record, goal.id, {
+    method: "review_assessment",
+    postcondition: validation.reviewReady ? "review_ready" : "review_required"
+  });
+  return { done: true, validation };
 }
 
 function extractJson(raw) {
@@ -1979,7 +2063,11 @@ app.post("/workflow-runs", async (req, res) => {
     // identity metadata; the textual queue parser intentionally accepts only
     // pasted strings, so do not stringify these objects a second time.
     const queue = req.body?.workbookId ? queueInput : assertValidPatientQueue(queueInput);
-    const records = queue.map(item => createWorkflowRecord(item));
+    const records = queue.map(item => {
+      const record = createWorkflowRecord(item);
+      ensureContractGoalState(record);
+      return record;
+    });
     const run = await workflowStore.create({
       profileId: profile.id,
       profileVersion: profile.version,
@@ -1990,6 +2078,7 @@ app.post("/workflow-runs", async (req, res) => {
         cloudConsentKey: consent.key,
         cloudConsentSaved: consent.saved,
         dataClassification: profile.dataClassification,
+        workflowEngine: "contract-v2",
         ...workbookMeta
       }
     });
@@ -2092,6 +2181,38 @@ app.post("/workflow-runs/:runId/records/:recordId", async (req, res) => {
   }
 });
 
+app.post("/workflow-runs/:runId/records/:recordId/goals/:goalId/outcome", async (req, res) => {
+  try {
+    const run = await workflowStore.load(req.params.runId);
+    if (run.status === "stopped") throw new Error("This workflow run has been stopped.");
+    const record = workflowRecord(run, req.params.recordId);
+    recordContractGoalOutcome(record, req.params.goalId, {
+      status: req.body?.status,
+      method: req.body?.method,
+      reasonCode: req.body?.reasonCode,
+      pageStateId: req.body?.pageStateId,
+      postcondition: req.body?.postcondition,
+      actionType: req.body?.actionType,
+      planningMode: req.body?.planningMode,
+      correlationId: req.body?.correlationId,
+      discoveredFrameCount: req.body?.discoveredFrameCount,
+      accessibleFrameCount: req.body?.accessibleFrameCount,
+      observedElementCount: req.body?.observedElementCount,
+      observedFormValueCount: req.body?.observedFormValueCount
+    });
+    saveRecordAudit(record, "workflow_goal_outcome", {
+      goalId: req.params.goalId,
+      status: req.body?.status,
+      method: req.body?.method
+    });
+    const saved = await workflowStore.save(run);
+    res.json({ run: workflowRunPayload(saved) });
+  } catch (error) {
+    const status = error?.code === "STALE_WORKFLOW_RUN" ? 409 : 400;
+    res.status(status).json({ error: error.message || "Could not record workflow goal outcome.", code: error?.code || "WORKFLOW_GOAL_OUTCOME_FAILED" });
+  }
+});
+
 app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
   const requestCorrelationId = correlationId();
   const startedAt = Date.now();
@@ -2111,7 +2232,139 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     const adapter = workflowAdapterFor(profile);
     const settings = getEffectiveSettings(run.metadata?.provider, run.metadata?.model);
     requireWorkflowConsent(profile, settings, false);
-    const visualContext = req.body?.visualContext ? validateVisualContext(req.body.visualContext) : null;
+    const requestedVisualContext = req.body?.visualContext || null;
+    const contextKey = workflowContextKey(run.id, record.id);
+    const contextPayload = req.body?.context || (req.body?.page ? { fullPage: req.body.page } : null);
+    if (!contextPayload) throw new Error("A current page snapshot or context delta is required.");
+    const resolvedContext = workflowContextCache.resolve(contextKey, contextPayload);
+    const page = normalizePage({ ...resolvedContext.page, screenshot: null, accessibility: null });
+    const promptPage = normalizePage({ ...resolvedContext.changedPage, screenshot: null, accessibility: null });
+    promptPage.contextMode = resolvedContext.changedPage?.contextMode || "full";
+    let activeGoal = currentContractGoal(record);
+    const pageState = adapter.classifyPage(profile, page);
+    workflowDiagnostics.record(run.id, {
+      correlationId: requestCorrelationId,
+      eventType: "context_resolved",
+      result: resolvedContext.cacheHit ? "cache_hit" : "cache_miss",
+      phase: record.phase,
+      recordOrdinal: record.queueIndex,
+      cacheHit: resolvedContext.cacheHit,
+      contextBytes: Buffer.byteLength(JSON.stringify(contextPayload), "utf8")
+    });
+    const deterministicDecision = adapter.deterministicNavigation(profile, record, page);
+    if (reconcileContractGoalEvidence(record, {
+      pageStateId: pageState?.id,
+      decisionGoalId: deterministicDecision?.goal,
+      reasonCode: deterministicDecision?.reasonCode
+    })) {
+      activeGoal = currentContractGoal(record);
+    }
+    if (["validation.apply_rules", "review.prepare"].includes(activeGoal?.id)) {
+      const terminal = advanceTerminalContractGoals(record);
+      applyFirstRecordCheckpoint(run, record, terminal.validation.reviewReady, nowIso());
+      saveRecordAudit(record, "contract_workflow_review", {
+        reviewReady: terminal.validation.reviewReady
+      });
+      const saved = await workflowStore.save(run);
+      res.json({
+        reply: terminal.validation.reviewReady
+          ? "The contract workflow is ready for review."
+          : "The contract workflow completed with review items.",
+        done: terminal.done,
+        phase: record.phase,
+        action: null,
+        blockedActions: [],
+        fieldsUpdated: [],
+        warnings: terminal.validation.blockingErrors.map(error => safeText(error.message, 500)),
+        planningMode: "deterministic",
+        goal: activeGoal.id,
+        pageState,
+        reasonCode: terminal.validation.reviewReady ? "workflow_review_ready" : "workflow_review_required",
+        postcondition: null,
+        completesGoal: terminal.done,
+        allowVisualFallback: false,
+        correlationId: requestCorrelationId,
+        contextCursor: resolvedContext.cursor,
+        regionHashCount: resolvedContext.regionHashCount,
+        cacheHit: resolvedContext.cacheHit,
+        visualFallbackUsed: false,
+        visualCaptureId: "",
+        visualTileCount: 0,
+        validation: terminal.validation,
+        run: workflowRunPayload(saved)
+      });
+      return;
+    }
+    const useDeterministicDecision = deterministicDecision &&
+      (!requestedVisualContext ||
+        deterministicDecision.kind !== "blocked" ||
+        deterministicDecision.allowVisualFallback === false);
+    if (useDeterministicDecision) {
+      const proposedAction = deterministicDecision.action || null;
+      const actionValidation = validateWorkflowAction(proposedAction, page, null, {
+        profile,
+        goalId: deterministicDecision.goal,
+        providerPlanned: false
+      });
+      const adapterBlockedActions = actionValidation.validActions.filter(action => !adapter.actionAllowed(profile, action));
+      const adapterAllowedActions = actionValidation.validActions.filter(action => adapter.actionAllowed(profile, action));
+      const allowedAction = adapterAllowedActions[0] || null;
+      const validation = assessUrolithiasisReview(record);
+      saveRecordAudit(record, "deterministic_workflow_step", {
+        goal: deterministicDecision.goal,
+        reasonCode: deterministicDecision.reasonCode
+      });
+      const saved = await workflowStore.save(run);
+      workflowDiagnostics.record(run.id, {
+        correlationId: requestCorrelationId,
+        eventType: "workflow_planning",
+        result: "succeeded",
+        phase: record.phase,
+        recordOrdinal: record.queueIndex,
+        actionType: allowedAction?.type || "",
+        planningMode: deterministicDecision.planningMode,
+        reasonCode: deterministicDecision.reasonCode,
+        discoveredFrameCount: page.discoveredFrameCount,
+        accessibleFrameCount: page.accessibleFrames?.length,
+        observedElementCount: page.elements?.length,
+        observedFormValueCount: page.formValues?.length,
+        contextBytes: Buffer.byteLength(JSON.stringify(contextPayload), "utf8"),
+        cacheHit: resolvedContext.cacheHit,
+        visualFallback: false
+      });
+      res.json({
+        reply: deterministicDecision.kind === "blocked"
+          ? "Deterministic Patient Search navigation is blocked."
+          : "Deterministic Patient Search action is ready.",
+        done: false,
+        phase: record.phase,
+        action: allowedAction,
+        blockedActions: [
+          ...actionValidation.blockedActions,
+          ...adapterBlockedActions.map(action => ({ action, reason: `The ${adapter.id} adapter blocked this action.` }))
+        ],
+        fieldsUpdated: [],
+        warnings: [],
+        planningMode: deterministicDecision.planningMode,
+        goal: deterministicDecision.goal,
+        pageState,
+        reasonCode: deterministicDecision.reasonCode,
+        postcondition: allowedAction ? deterministicDecision.postcondition : null,
+        completesGoal: Boolean(allowedAction && deterministicDecision.postcondition),
+        allowVisualFallback: Boolean(deterministicDecision.allowVisualFallback),
+        correlationId: requestCorrelationId,
+        contextCursor: resolvedContext.cursor,
+        regionHashCount: resolvedContext.regionHashCount,
+        cacheHit: resolvedContext.cacheHit,
+        visualFallbackUsed: false,
+        visualCaptureId: "",
+        visualTileCount: 0,
+        validation,
+        run: workflowRunPayload(saved)
+      });
+      return;
+    }
+    const visualContext = requestedVisualContext ? validateVisualContext(requestedVisualContext) : null;
     if (visualContext && (!profile.cloudPolicy?.screenshotsAllowed || !profile.cloudPolicy?.fullPageSnapshotsAllowed)) {
       const error = new Error("This workflow profile does not allow full-page visual fallback.");
       error.statusCode = 409;
@@ -2122,26 +2375,12 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       error.statusCode = 409;
       throw error;
     }
-    const contextKey = workflowContextKey(run.id, record.id);
-    const contextPayload = req.body?.context || (req.body?.page ? { fullPage: req.body.page } : null);
-    if (!contextPayload) throw new Error("A current page snapshot or context delta is required.");
-    const resolvedContext = workflowContextCache.resolve(contextKey, contextPayload);
-    const page = normalizePage({ ...resolvedContext.page, screenshot: null, accessibility: null });
-    const promptPage = normalizePage({ ...resolvedContext.changedPage, screenshot: null, accessibility: null });
-    promptPage.contextMode = resolvedContext.changedPage?.contextMode || "full";
-    workflowDiagnostics.record(run.id, {
-      correlationId: requestCorrelationId,
-      eventType: "context_resolved",
-      result: resolvedContext.cacheHit ? "cache_hit" : "cache_miss",
-      phase: record.phase,
-      recordOrdinal: record.queueIndex,
-      cacheHit: resolvedContext.cacheHit,
-      contextBytes: Buffer.byteLength(JSON.stringify(contextPayload), "utf8")
-    });
     const { instructions, input } = buildWorkflowPrompt({
       profile,
       record,
       page: promptPage,
+      goal: activeGoal,
+      pageState,
       redactIdentifiers: providerNeedsWorkflowConsent(settings.provider),
       visualContext
     });
@@ -2170,22 +2409,41 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     });
     const parsed = providerResult.output && typeof providerResult.output === "object" ? providerResult.output : extractJson(providerResult.raw);
     if (!parsed) throw new Error("The model did not return a valid workflow response.");
-    const proposedAction = assertSingleWorkflowAction(parsed);
+    let proposedAction = assertSingleWorkflowAction(parsed);
 
     const phaseFieldIds = adapter.phaseFieldIds(profile, record.phase, Object.keys(UROLITHIASIS_FIELD_SCHEMA));
-    const fieldsUpdated = applyWorkflowFieldUpdates(record, visualContext ? [] : parsed.fields, phaseFieldIds);
+    const goalFieldIds = activeGoal ? activeGoal.fieldIds : phaseFieldIds;
+    const fieldsUpdated = applyWorkflowFieldUpdates(record, visualContext ? [] : parsed.fields, goalFieldIds);
     const nextPhase = String(parsed.phase || "");
-    if (profile.phases.includes(nextPhase) && adapter.transitionAllowed(profile, record.phase, nextPhase)) {
-      record.phase = nextPhase;
-    } else if (nextPhase && nextPhase !== record.phase) {
-      throw new Error(`Invalid workflow phase transition: ${record.phase} -> ${nextPhase}.`);
+    const ignoredPhaseTransition = Boolean(nextPhase && nextPhase !== record.phase);
+    let completedFieldGoal = false;
+    if (fieldsUpdated.length && activeGoal?.fieldIds?.length) {
+      completedFieldGoal = recordContractFieldEvidence(record, fieldsUpdated, { pageStateId: pageState?.id });
+      if (completedFieldGoal) {
+        proposedAction = null;
+        activeGoal = currentContractGoal(record);
+      }
     }
+    const explorationStep = !proposedAction && !fieldsUpdated.length && !parsed.done && !visualContext
+      ? planContractExploration(record, page, { pageStateId: pageState?.id })
+      : null;
+    if (explorationStep) proposedAction = explorationStep.action;
     saveRecordAudit(record, "model_workflow_step", { fields: fieldsUpdated, phase: record.phase });
     const validation = assessUrolithiasisReview(record);
     applyFirstRecordCheckpoint(run, record, validation.reviewReady, nowIso());
-    const actionValidation = validateWorkflowAction(proposedAction, page, visualContext);
+    const actionValidation = validateWorkflowAction(proposedAction, page, visualContext, {
+      profile,
+      phase: record.phase,
+      provider: settings.provider,
+      goalId: activeGoal?.id,
+      providerPlanned: true
+    });
     const adapterBlockedActions = actionValidation.validActions.filter(action => !adapter.actionAllowed(profile, action));
     const adapterAllowedActions = actionValidation.validActions.filter(action => adapter.actionAllowed(profile, action));
+    const selectedAction = adapterAllowedActions[0] || null;
+    const plannedPostcondition = selectedAction
+      ? (explorationStep?.postcondition || planWorkflowPostcondition(selectedAction, page, activeGoal))
+      : null;
     const saved = await workflowStore.save(run);
     const usage = providerResult.usage || {};
     workflowDiagnostics.record(run.id, {
@@ -2213,7 +2471,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       reply: safeText(parsed.reply, 2000),
       done: Boolean(parsed.done),
       phase: record.phase,
-      action: adapterAllowedActions[0] || null,
+      action: selectedAction,
       blockedActions: [
         ...actionValidation.blockedActions,
         ...adapterBlockedActions.map(action => ({ action, reason: `The ${adapter.id} adapter blocked this action.` }))
@@ -2221,9 +2479,19 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       fieldsUpdated,
       warnings: [
         ...(Array.isArray(parsed.warnings) ? parsed.warnings.map(warning => safeText(warning, 500)) : []),
+        ...(ignoredPhaseTransition ? ["The provider-suggested phase was ignored; the persisted contract goal controls phase progression."] : []),
+        ...(completedFieldGoal ? ["The completed goal's proposed action was discarded; the next goal will be planned from a fresh observation."] : []),
         ...(providerResult.warnings || []),
         ...((actionValidation.blockedActions.length + adapterBlockedActions.length) ? [`${actionValidation.blockedActions.length + adapterBlockedActions.length} action(s) were blocked.`] : [])
       ],
+      planningMode: explorationStep?.planningMode || "provider",
+      goal: activeGoal?.id || "",
+      pageState,
+      reasonCode: explorationStep?.reasonCode || "",
+      postcondition: plannedPostcondition,
+      completesGoal: plannedPostcondition?.kind === "page_matches_any_contract" ||
+        plannedPostcondition?.completesGoal === true,
+      allowVisualFallback: explorationStep ? false : true,
       correlationId: requestCorrelationId,
       contextCursor: resolvedContext.cursor,
       regionHashCount: resolvedContext.regionHashCount,
@@ -2268,8 +2536,64 @@ app.post("/workflow-runs/:runId/diagnostics/events", async (req, res) => {
       phase: req.body?.phase,
       actionType: req.body?.actionType,
       recordOrdinal: req.body?.recordOrdinal,
-      retryCount: req.body?.retryCount
+      retryCount: req.body?.retryCount,
+      planningMode: req.body?.planningMode,
+      reasonCode: req.body?.reasonCode,
+      postconditionResult: req.body?.postconditionResult,
+      discoveredFrameCount: req.body?.discoveredFrameCount,
+      accessibleFrameCount: req.body?.accessibleFrameCount,
+      observedElementCount: req.body?.observedElementCount,
+      observedFormValueCount: req.body?.observedFormValueCount,
+      cdpFallback: req.body?.cdpFallback
     }) });
+  } catch {
+    res.status(404).json({ error: "Workflow run was not found." });
+  }
+});
+
+app.get("/workflow-runs/:runId/diagnostics.json", async (req, res) => {
+  try {
+    const run = await workflowStore.load(req.params.runId);
+    const summary = workflowDiagnostics.summary(run.id);
+    const records = (run.records || []).map(record => ({
+      ordinal: Math.max(0, Number(record.queueIndex || 0)),
+      phase: safeText(record.phase, 40),
+      currentGoalId: safeText(record.goalState?.currentGoalId, 120),
+      failures: (record.workflowFailures || []).map(failure => ({
+        id: safeText(failure.id, 80),
+        at: safeText(failure.at, 80),
+        goalId: safeText(failure.goalId, 120),
+        phase: safeText(failure.phase, 40),
+        method: safeText(failure.method, 40),
+        actionType: safeText(failure.actionType, 40),
+        planningMode: safeText(failure.planningMode, 40),
+        reasonCode: safeText(failure.reasonCode, 120),
+        pageStateId: safeText(failure.pageStateId, 120),
+        postcondition: safeText(failure.postcondition, 120),
+        attempt: Math.max(0, Number(failure.attempt || 0)),
+        message: safeText(failure.message, 500),
+        correlationId: safeText(failure.correlationId, 80),
+        discoveredFrameCount: Math.max(0, Number(failure.discoveredFrameCount || 0)),
+        accessibleFrameCount: Math.max(0, Number(failure.accessibleFrameCount || 0)),
+        observedElementCount: Math.max(0, Number(failure.observedElementCount || 0)),
+        observedFormValueCount: Math.max(0, Number(failure.observedFormValueCount || 0))
+      }))
+    }));
+    res.type("application/json")
+      .attachment("workflow-diagnostics.json")
+      .send(JSON.stringify({
+        schemaVersion: 1,
+        exportedAt: nowIso(),
+        run: {
+          id: summary.runId,
+          profileId: safeText(run.profileId, 80),
+          status: safeText(run.status, 40),
+          workflowEngine: safeText(run.metadata?.workflowEngine, 40)
+        },
+        summary,
+        records,
+        events: workflowDiagnostics.events(run.id)
+      }, null, 2));
   } catch {
     res.status(404).json({ error: "Workflow run was not found." });
   }

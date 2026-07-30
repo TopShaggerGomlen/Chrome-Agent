@@ -178,3 +178,161 @@ test("Workflow Mode automatically retries image-only navigation with full-page v
   expect(state.workflowVisualPlanCount).toBe(1);
   await expect(panel.locator("#workflowStatus")).toContainText("ready for review");
 });
+
+test("Workflow Mode verifies URN typing and Find navigation before counting progress", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "deterministic-search" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/realistic-search`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await target.waitForURL(/\/trakcare\/realistic-patient-list/);
+  await expect(target.locator("#urn-type-count")).toHaveText("1");
+  await expect(target.locator("#find-click-count")).toHaveText("1");
+  await expect.poll(async () => (await readTestBackendState()).workflowPlanCompleted).toBe(3);
+  await expect.poll(async () => (await readTestBackendState()).workflowGoalOutcomeCalls).toBe(2);
+  await expect(panel.locator("#workflowStatus")).toContainText("ready for review");
+});
+
+test("Workflow Mode reports three failed DOM-to-CDP URN attempts with details", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "deterministic-search-noop-type" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/realistic-search?rejectType=1`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await expect(panel.locator("#workflowStatus")).toContainText("URN value did not apply", { timeout: 10000 });
+  await expect(panel.locator("#workflowStatus")).toContainText("Goal: patient_search.enter_urn");
+  await expect(panel.locator("#workflowStatus")).toContainText("Action/method: type/cdp");
+  await expect(panel.locator("#workflowStatus")).toContainText("Attempt: 3/3");
+  const state = await readTestBackendState();
+  expect(state.workflowPlanCompleted).toBe(3);
+  expect(await target.evaluate(() => sessionStorage.getItem("urnTypeCount"))).toBe("6");
+});
+
+test("Workflow Mode skips typing when the queued URN is already present", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "deterministic-search-prefilled" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/realistic-search?prefill=SYN-1001`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await target.waitForURL(/\/trakcare\/realistic-patient-list/);
+  await expect(target.locator("#urn-type-count")).toHaveText("0");
+  await expect(target.locator("#find-click-count")).toHaveText("1");
+  await expect(panel.locator("#workflowStatus")).toContainText("ready for review");
+});
+
+test("Workflow Mode pauses immediately when Patient Search contains another URN", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "deterministic-search-mismatch" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/realistic-search?prefill=SYN-9999`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await expect(panel.locator("#workflowStatus")).toContainText("URN field contains a different identifier");
+  const state = await readTestBackendState();
+  expect(state.workflowPlanCompleted).toBe(1);
+  expect(await target.evaluate(() => sessionStorage.getItem("urnTypeCount"))).toBeNull();
+  expect(await target.evaluate(() => sessionStorage.getItem("findClickCount"))).toBeNull();
+});
+
+test("Workflow Mode pauses after three Find clicks that do not open Patient List", async ({ extensionContext }) => {
+  test.setTimeout(50000);
+  await configureTestBackend({ scenario: "deterministic-search-noop-find" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/realistic-search?rejectFind=1`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await expect(panel.locator("#workflowStatus")).toContainText("Find did not open Patient List", { timeout: 40000 });
+  const state = await readTestBackendState();
+  expect(state.workflowPlanCompleted).toBe(4);
+  expect(await target.evaluate(() => sessionStorage.getItem("urnTypeCount"))).toBe("1");
+  expect(await target.evaluate(() => sessionStorage.getItem("findClickCount"))).toBe("6");
+});
+
+test("Workflow Mode stop interrupts Patient List postcondition polling", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "deterministic-search-noop-find" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/realistic-search?rejectFind=1`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+  await expect.poll(async () => (await readTestBackendState()).workflowPlanCompleted).toBe(2);
+  await expect.poll(async () => target.evaluate(() => sessionStorage.getItem("findClickCount"))).toBe("1");
+
+  await panel.locator("#workflowStopBtn").click();
+
+  await expect(panel.locator("#workflowStatus")).toContainText("Workflow stopped", { timeout: 3000 });
+  await expect.poll(async () => (await readTestBackendState()).workflowStopCalls).toBe(1);
+  expect((await readTestBackendState()).workflowPlanCompleted).toBe(2);
+});
+
+test("Workflow Mode verifies URN postconditions within the planned shadow root", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const results = await panel.evaluate(() => {
+    const postcondition = {
+      kind: "field_value_equals_queued_urn",
+      frameId: 0,
+      selector: "#urn",
+      shadowPath: ["#patient-search-host"]
+    };
+    const record = { mrn: "SYN-1001" };
+    const otherRootOnly = {
+      formValues: [{
+        frameId: 0,
+        selector: "#urn",
+        shadowPath: ["#other-host"],
+        value: "SYN-1001"
+      }]
+    };
+    const plannedRoot = {
+      formValues: [
+        ...otherRootOnly.formValues,
+        {
+          frameId: 0,
+          selector: "#urn",
+          shadowPath: ["#patient-search-host"],
+          value: "SYN-1001"
+        }
+      ]
+    };
+    return {
+      otherRoot: window.evaluateWorkflowPostcondition(postcondition, otherRootOnly, record),
+      plannedRoot: window.evaluateWorkflowPostcondition(postcondition, plannedRoot, record)
+    };
+  });
+
+  expect(results.otherRoot.ok).toBe(false);
+  expect(results.plannedRoot.ok).toBe(true);
+});

@@ -72,6 +72,7 @@ const workflowStopBtn = document.getElementById("workflowStopBtn");
 const workflowContinueBtn = document.getElementById("workflowContinueBtn");
 const workflowCsvBtn = document.getElementById("workflowCsvBtn");
 const workflowMdBtn = document.getElementById("workflowMdBtn");
+const workflowDiagnosticsBtn = document.getElementById("workflowDiagnosticsBtn");
 const workflowDeleteBtn = document.getElementById("workflowDeleteBtn");
 const workflowStatus = document.getElementById("workflowStatus");
 const workflowSummary = document.getElementById("workflowSummary");
@@ -1631,6 +1632,7 @@ function renderWorkflowRun() {
   workflowContinueBtn.textContent = reviewReady ? "Approve & Continue" : "Resume Run";
   workflowCsvBtn.disabled = !hasRun;
   workflowMdBtn.disabled = !hasRun;
+  workflowDiagnosticsBtn.disabled = !hasRun;
   workflowDeleteBtn.disabled = !hasRun || workflowRun.status === "active";
 
   if (!hasRun) {
@@ -1663,6 +1665,40 @@ function workflowRegionHash(value) {
     hash = Math.imul(hash, 0x01000193);
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
+}
+
+function workflowObservationFingerprint(page) {
+  return workflowRegionHash({
+    url: String(page?.url || ""),
+    title: String(page?.title || ""),
+    chunks: (page?.chunks || []).map(chunk => [
+      Number(chunk?.frameId || 0),
+      String(chunk?.chunkId || ""),
+      String(chunk?.text || "")
+    ]),
+    elements: (page?.elements || []).map(element => [
+      Number(element?.frameId || 0),
+      String(element?.selector || ""),
+      String(element?.text || ""),
+      String(element?.label || ""),
+      String(element?.ariaLabel || "")
+    ]),
+    formValues: (page?.formValues || []).map(field => [
+      Number(field?.frameId || 0),
+      String(field?.selector || ""),
+      String(field?.value || "")
+    ]),
+    scroll: page?.scroll || {},
+    documentScrolls: (page?.documentScrolls || []).map(scroll => [
+      Number(scroll?.frameId || 0),
+      Number(scroll?.scrollTop || 0)
+    ]),
+    scrollableRegions: (page?.scrollableRegions || []).map(region => [
+      Number(region?.frameId || 0),
+      String(region?.selector || ""),
+      Number(region?.scrollTop || 0)
+    ])
+  });
 }
 
 function workflowListRegions(current = [], prefix) {
@@ -1704,6 +1740,8 @@ function buildWorkflowContextRequest(record, snapshot, forceFull = false) {
         title: snapshot?.title,
         timestamp: snapshot?.timestamp,
         scroll: snapshot?.scroll,
+        documentScrolls: snapshot?.documentScrolls,
+        scrollableRegions: snapshot?.scrollableRegions,
         warnings: snapshot?.warnings,
         changedChunks: chunks.changed,
         removedChunkIds: chunks.removed,
@@ -1741,12 +1779,9 @@ function shrinkWorkflowSnapshot(snapshot) {
 async function readWorkflowSnapshot() {
   if (!workflowRun?.id) return { error: "No workflow run is active." };
   const result = await sendToBackground({
-    type: "GET_DEEP_PAGE_CONTEXT",
+    type: "GET_WORKFLOW_PAGE_CONTEXT",
     taskId: `workflow-${workflowRun.id}`,
     target: workflowActiveTarget || undefined,
-    contextMode: "light",
-    includeScreenshot: false,
-    includeAccessibility: false
   });
 
   if (result.error) return result;
@@ -1758,7 +1793,7 @@ async function readWorkflowSnapshot() {
 
 function workflowActionWithVariables(action, record, snapshot) {
   const text = ["{{URN}}", "{{MRN}}"].includes(action?.text) ? record.mrn : action?.text;
-  return bindActionToSnapshot({ ...action, text }, snapshot);
+  return bindActionToSnapshot({ ...action, text, workflowMode: true }, snapshot);
 }
 
 function workflowVisualFallbackAllowed() {
@@ -1789,6 +1824,7 @@ function workflowVisualFallbackStateKey(record, snapshot) {
 }
 
 function workflowStepNeedsVisualFallback(step, record, snapshot) {
+  if (step?.allowVisualFallback === false) return false;
   if (step?.done || step?.action || (step?.fieldsUpdated || []).length) return false;
   if (workflowVisualFallbackStates.has(workflowVisualFallbackStateKey(record, snapshot))) return false;
   const blockedActions = step?.blockedActions || [];
@@ -1798,9 +1834,145 @@ function workflowStepNeedsVisualFallback(step, record, snapshot) {
 }
 
 function workflowActionErrorNeedsVisualFallback(error, action) {
-  if (action?.type === "visualClick") return false;
+  if (["visualClick", "visualType"].includes(action?.type)) return false;
   return /selector (?:was not found|changed)|no confident rematch|could not confidently rematch|target is no longer available/i
     .test(String(error?.message || error || ""));
+}
+
+function workflowPostconditionMessage(reasonCode) {
+  const messages = {
+    trakcare_urn_mismatch: "Workflow paused: the URN field contains a different identifier.",
+    trakcare_search_controls_not_observed: "Workflow paused: Patient Search controls were not observable.",
+    trakcare_urn_state_unobserved: "Workflow paused: the URN field value could not be verified.",
+    trakcare_find_control_not_observed: "Workflow paused: the Find control was not observable.",
+    trakcare_urn_value_not_applied: "Workflow paused: URN value did not apply after three verified attempts.",
+    trakcare_patient_list_not_opened: "Workflow paused: Find did not open Patient List after three verified attempts.",
+    workflow_scroll_position_unchanged: "Workflow paused: the selected scroll region did not move after three attempts.",
+    workflow_field_value_unchanged: "Workflow paused: typing did not apply a new value to the intended field.",
+    workflow_destination_not_opened: "Workflow paused: the expected destination page did not open.",
+    workflow_observation_unchanged: "Workflow paused: the action did not produce an observable page change.",
+    workflow_cdp_fallback_failed: "Workflow paused: both DOM execution and the guarded CDP fallback failed."
+  };
+  return messages[reasonCode] || `Workflow paused: ${reasonCode || "deterministic navigation could not progress"}.`;
+}
+
+function workflowFailureDetails(record, step, outcome, attempt = 1) {
+  const pageState = step?.pageState?.id ||
+    step?.postcondition?.contractId ||
+    "unclassified";
+  const actionType = step?.action?.type || "observation";
+  const method = outcome?.method || (["visualClick", "visualType"].includes(actionType) ? "visual" : "dom");
+  return [
+    workflowPostconditionMessage(outcome?.reasonCode || step?.reasonCode),
+    `Goal: ${step?.goal || record?.goalState?.currentGoalId || "unknown"}.`,
+    `Page state: ${pageState}.`,
+    `Action/method: ${actionType}/${method}.`,
+    `Postcondition: ${step?.postcondition?.kind || "none"}.`,
+    `Attempt: ${attempt}/3.`,
+    `Reason: ${outcome?.reasonCode || step?.reasonCode || "unknown"}.`,
+    ...(step?.correlationId ? [`Correlation: ${step.correlationId}.`] : [])
+  ].join(" ");
+}
+
+function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
+  if (!postcondition) return { ok: true, reasonCode: "" };
+  if (postcondition.kind === "field_value_equals_queued_urn") {
+    const expectedShadowPath = Array.isArray(postcondition.shadowPath) ? postcondition.shadowPath : [];
+    const value = (snapshot?.formValues || []).find(candidate =>
+      Number(candidate?.frameId || 0) === Number(postcondition.frameId || 0) &&
+      String(candidate?.selector || "") === String(postcondition.selector || "") &&
+      JSON.stringify(Array.isArray(candidate?.shadowPath) ? candidate.shadowPath : []) ===
+        JSON.stringify(expectedShadowPath));
+    return String(value?.value || "").trim() === String(record?.mrn || "").trim()
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "trakcare_urn_value_not_applied" };
+  }
+  if (postcondition.kind === "page_matches_contract" && postcondition.contractId === "patient_list") {
+    return String(snapshot?.title || "").includes("Patient List")
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "trakcare_patient_list_not_opened" };
+  }
+  if (postcondition.kind === "scroll_position_changed") {
+    const expectedShadowPath = Array.isArray(postcondition.shadowPath) ? postcondition.shadowPath : [];
+    const current = postcondition.selector
+      ? (snapshot?.scrollableRegions || []).find(candidate =>
+        Number(candidate?.frameId || 0) === Number(postcondition.frameId || 0) &&
+        String(candidate?.selector || "") === String(postcondition.selector || "") &&
+        JSON.stringify(Array.isArray(candidate?.shadowPath) ? candidate.shadowPath : []) ===
+          JSON.stringify(expectedShadowPath))?.scrollTop
+      : (snapshot?.documentScrolls || []).find(candidate =>
+        Number(candidate?.frameId || 0) === Number(postcondition.frameId || 0))?.scrollTop ??
+        snapshot?.scroll?.scrollTop;
+    return Number(current) !== Number(postcondition.previousScrollTop)
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "workflow_scroll_position_unchanged" };
+  }
+  if (postcondition.kind === "field_value_applied") {
+    const expectedShadowPath = Array.isArray(postcondition.shadowPath) ? postcondition.shadowPath : [];
+    const current = (snapshot?.formValues || []).find(candidate =>
+      Number(candidate?.frameId || 0) === Number(postcondition.frameId || 0) &&
+      String(candidate?.selector || "") === String(postcondition.selector || "") &&
+      JSON.stringify(Array.isArray(candidate?.shadowPath) ? candidate.shadowPath : []) ===
+        JSON.stringify(expectedShadowPath))?.value;
+    const expected = postcondition.expectedValue === "{{URN}}"
+      ? String(record?.mrn || "")
+      : String(postcondition.expectedValue || "");
+    return String(current || "") === expected && String(postcondition.previousValue || "") !== expected
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "workflow_field_value_unchanged" };
+  }
+  if (postcondition.kind === "semantic_urn_value_applied") {
+    const urn = (snapshot?.formValues || []).find(candidate =>
+      /^(urn|registrationno)$/i.test(String(candidate?.label || candidate?.name || "").trim()));
+    return String(urn?.value || "").trim() === String(record?.mrn || "").trim()
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "trakcare_urn_value_not_applied" };
+  }
+  if (postcondition.kind === "page_matches_any_contract") {
+    const observedText = [
+      snapshot?.title,
+      snapshot?.text,
+      ...(snapshot?.chunks || []).map(chunk => chunk?.text)
+    ].filter(Boolean).join(" ").toLowerCase();
+    const matched = (postcondition.titleTerms || []).some(group =>
+      Array.isArray(group) && group.length &&
+      group.every(term => observedText.includes(String(term || "").toLowerCase())));
+    return matched
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "workflow_destination_not_opened" };
+  }
+  if (postcondition.kind === "observation_changed") {
+    return workflowObservationFingerprint(snapshot) !== String(postcondition.previousFingerprint || "")
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "workflow_observation_unchanged" };
+  }
+  return { ok: false, reasonCode: "trakcare_unknown_postcondition" };
+}
+
+async function pollWorkflowPostcondition(postcondition, record, timeoutOverrideMs = 0) {
+  if (!postcondition) return { status: "verified", reasonCode: "", snapshot: null };
+  const timeoutMs = timeoutOverrideMs || (
+    ["field_value_equals_queued_urn", "scroll_position_changed"].includes(postcondition.kind)
+      ? 1000
+      : 10000
+  );
+  const deadline = Date.now() + timeoutMs;
+  let lastSnapshot = null;
+  let lastReasonCode = "trakcare_unknown_postcondition";
+
+  while (!workflowStopRequested && Date.now() <= deadline) {
+    const observed = await readWorkflowSnapshot();
+    if (observed.error) throw new Error(observed.error);
+    lastSnapshot = observed.snapshot;
+    const result = evaluateWorkflowPostcondition(postcondition, observed.snapshot, record);
+    if (result.ok) return { status: "verified", reasonCode: "", snapshot: observed.snapshot };
+    lastReasonCode = result.reasonCode;
+    await sleep(250);
+  }
+
+  return workflowStopRequested
+    ? { status: "stopped", reasonCode: "workflow_stopped", snapshot: lastSnapshot }
+    : { status: "failed", reasonCode: lastReasonCode, snapshot: lastSnapshot };
 }
 
 async function captureWorkflowVisualContext() {
@@ -1891,7 +2063,7 @@ async function requestVisualWorkflowStep(record, snapshot) {
   const visualContext = await captureWorkflowVisualContext();
   const step = await requestWorkflowStep(record, snapshot, visualContext);
   workflowVisualFallbackStates.add(workflowVisualFallbackStateKey(record, snapshot));
-  if (step.action?.type === "visualClick") {
+  if (["visualClick", "visualType"].includes(step.action?.type)) {
     step.action = {
       ...step.action,
       visualReference: await workflowVisualReference(step.action, visualContext)
@@ -1908,7 +2080,7 @@ async function requestVisualWorkflowStep(record, snapshot) {
 function workflowActionOpensViewer(action, record) {
   const policy = workflowRun?.workflowPolicy?.externalViewer || {
     phase: "radiology",
-    actionTerms: ["pacs", "xero", "viewer", "ct kub", "radiology", "report"]
+    actionTerms: ["pacs", "xero", "viewer", "ct kub", "report"]
   };
   const actionText = [action?.description, action?.text, action?.selector].join(" ").toLowerCase();
   return record?.phase === policy.phase && action?.type === "click" &&
@@ -1985,7 +2157,7 @@ function shouldReturnToEmr(phase) {
     workflowEmrTarget?.tabId && workflowActiveTarget?.tabId !== workflowEmrTarget.tabId;
 }
 
-async function executeWorkflowAction(action, record, snapshot) {
+async function executeWorkflowAction(action, record, snapshot, postcondition = null, planningMode = "provider") {
   const bound = workflowActionWithVariables(action, record, snapshot);
   const opensViewer = workflowActionOpensViewer(bound, record);
   let execution = null;
@@ -2007,21 +2179,75 @@ async function executeWorkflowAction(action, record, snapshot) {
         phase: record.phase,
         actionType: bound.type,
         recordOrdinal: record.queueIndex,
-        retryCount: Math.max(0, Number(execution.attempts || 0) - 1)
+        retryCount: Math.max(0, Number(execution.attempts || 0) - 1),
+        planningMode,
+        postconditionResult: "stopped",
+        reasonCode: "workflow_stopped",
+        discoveredFrameCount: snapshot?.discoveredFrameCount || snapshot?.frames?.length,
+        accessibleFrameCount: snapshot?.accessibleFrames?.length,
+        observedElementCount: snapshot?.elements?.length,
+        observedFormValueCount: snapshot?.formValues?.length
       }).catch(() => {});
-      return false;
+      return { status: "stopped", reasonCode: "workflow_stopped", snapshot: null };
     }
     await sleep(500);
     if (opensViewer) await resolveWorkflowViewerLease(record);
+    const cdpEligible = postcondition && ["click", "type"].includes(bound.type) && planningMode !== "visual";
+    let postconditionOutcome = await pollWorkflowPostcondition(
+      postcondition,
+      record,
+      cdpEligible && bound.type === "click" ? 2500 : 0
+    );
+    if (
+      postconditionOutcome.status === "failed" &&
+      postcondition &&
+      cdpEligible
+    ) {
+      const cdpResult = await sendToBackground({
+        type: "RUN_CDP_TARGET_ACTION",
+        action: bound,
+        taskId: bound.taskId,
+        target: bound.target,
+        contextId: bound.contextId
+      });
+      if (!cdpResult.error) {
+        addCollectionLog(`Workflow: DOM ${bound.type} did not satisfy its postcondition; guarded CDP fallback was dispatched.`);
+        postconditionOutcome = {
+          ...(await pollWorkflowPostcondition(
+            postcondition,
+            record,
+            bound.type === "click" ? 7500 : 0
+          )),
+          method: "cdp"
+        };
+      } else {
+        addCollectionLog(`Workflow CDP fallback: ${cdpResult.error}`);
+        postconditionOutcome = {
+          ...postconditionOutcome,
+          reasonCode: "workflow_cdp_fallback_failed",
+          method: "cdp",
+          fallbackError: cdpResult.error
+        };
+      }
+    }
     postJson(`${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/diagnostics/events`, {
       eventType: "workflow_action",
-      result: "succeeded",
+      result: postconditionOutcome.status === "verified" ? "succeeded" : postconditionOutcome.status,
       phase: record.phase,
       actionType: bound.type,
       retryCount: Math.max(0, Number(execution.attempts || 0) - 1),
-      recordOrdinal: record.queueIndex
+      recordOrdinal: record.queueIndex,
+      planningMode,
+      postconditionResult: postconditionOutcome.status,
+      reasonCode: postconditionOutcome.reasonCode,
+      cdpFallback: postconditionOutcome.method === "cdp",
+      discoveredFrameCount: (postconditionOutcome.snapshot || snapshot)?.discoveredFrameCount ||
+        (postconditionOutcome.snapshot || snapshot)?.frames?.length,
+      accessibleFrameCount: (postconditionOutcome.snapshot || snapshot)?.accessibleFrames?.length,
+      observedElementCount: (postconditionOutcome.snapshot || snapshot)?.elements?.length,
+      observedFormValueCount: (postconditionOutcome.snapshot || snapshot)?.formValues?.length
     }).catch(() => {});
-    return true;
+    return { method: "dom", ...postconditionOutcome };
   } catch (error) {
     postJson(`${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/diagnostics/events`, {
       eventType: "workflow_action",
@@ -2029,7 +2255,12 @@ async function executeWorkflowAction(action, record, snapshot) {
       phase: record.phase,
       actionType: bound.type,
       recordOrdinal: record.queueIndex,
-      retryCount: Math.max(0, Number(execution?.attempts || 0) - 1)
+      retryCount: Math.max(0, Number(execution?.attempts || 0) - 1),
+      planningMode,
+      discoveredFrameCount: snapshot?.discoveredFrameCount || snapshot?.frames?.length,
+      accessibleFrameCount: snapshot?.accessibleFrames?.length,
+      observedElementCount: snapshot?.elements?.length,
+      observedFormValueCount: snapshot?.formValues?.length
     }).catch(() => {});
     if (opensViewer && workflowViewerLease) {
       try { await releaseWorkflowViewerLease(); } catch (_) { /* Lease expiry is already fail-closed. */ }
@@ -2038,10 +2269,44 @@ async function executeWorkflowAction(action, record, snapshot) {
   }
 }
 
+async function persistWorkflowGoalOutcome(record, step, outcome, method = "dom") {
+  if (step?.completesGoal !== true && outcome?.status !== "failed") return;
+  const goalId = String(step?.goal || "");
+  if (!goalId || !workflowRun?.id || !record?.id) return;
+  const response = await postJson(
+    `${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/records/${encodeURIComponent(record.id)}/goals/${encodeURIComponent(goalId)}/outcome`,
+    {
+      status: outcome.status,
+      method,
+      reasonCode: outcome.reasonCode || "",
+      pageStateId: step?.pageState?.id ||
+        (step?.postcondition?.kind === "page_matches_contract" ? step.postcondition.contractId : ""),
+      postcondition: step?.postcondition?.kind || "",
+      actionType: step?.action?.type || "",
+      planningMode: step?.planningMode || "",
+      correlationId: step?.correlationId || "",
+      discoveredFrameCount: outcome?.snapshot?.frameCoverage?.discovered ||
+        outcome?.snapshot?.discoveredFrameCount || 0,
+      accessibleFrameCount: outcome?.snapshot?.frameCoverage?.accessible ||
+        outcome?.snapshot?.accessibleFrames?.length || 0,
+      observedElementCount: outcome?.snapshot?.elements?.length || 0,
+      observedFormValueCount: outcome?.snapshot?.formValues?.length || 0
+    }
+  );
+  workflowRun = response.run;
+  renderWorkflowRun();
+}
+
+function persistedWorkflowGoal(recordId, goalId) {
+  const record = (workflowRun?.records || []).find(candidate => candidate.id === recordId);
+  return record?.goalState?.goals?.find(goal => goal.id === goalId) || null;
+}
+
 async function stopWorkflowRun(message = "Workflow stopped.") {
   workflowStopRequested = true;
   workflowAbortController?.abort();
   workflowAbortController = null;
+  setWorkflowStatus(message, "danger");
   if (workflowViewerLease) {
     try {
       await releaseWorkflowViewerLease();
@@ -2056,7 +2321,7 @@ async function stopWorkflowRun(message = "Workflow stopped.") {
       setWorkflowStatus(`Could not persist stop: ${error.message}`, "danger");
     }
   }
-  setWorkflowStatus(message, "danger");
+  setWorkflowStatus("Workflow stopped.", "danger");
   renderWorkflowRun();
 }
 
@@ -2067,17 +2332,22 @@ async function runWorkflowLoop() {
   setWorkflowStatus("Running the current patient workflow...");
   renderWorkflowRun();
   let noProgress = 0;
+  const failedPostconditions = new Map();
+  let lastRecord = null;
+  let lastStep = null;
 
   try {
     while (!workflowStopRequested && workflowRun?.status === "active") {
       const record = workflowCurrentRecord();
       if (!record) break;
+      lastRecord = record;
       if (shouldReturnToEmr(record.phase) && workflowViewerLease) await releaseWorkflowViewerLease();
       if (shouldReturnToEmr(record.phase)) workflowActiveTarget = workflowEmrTarget;
 
       const observed = await readWorkflowSnapshot();
       if (observed.error) throw new Error(observed.error);
       let step = await requestWorkflowStep(record, observed.snapshot);
+      lastStep = step;
       workflowRun = step.run;
       for (const warning of step.warnings || []) addCollectionLog(`Workflow: ${warning}`);
       renderWorkflowRun();
@@ -2094,9 +2364,21 @@ async function runWorkflowLoop() {
         return;
       }
       if (workflowStopRequested) break;
+      if (step.planningMode === "deterministic" && !step.action && step.allowVisualFallback === false) {
+        const blockedOutcome = {
+          status: "failed",
+          reasonCode: step.reasonCode,
+          method: "observation",
+          snapshot: observed.snapshot
+        };
+        await persistWorkflowGoalOutcome(record, step, blockedOutcome, "observation");
+        setWorkflowStatus(workflowFailureDetails(record, step, blockedOutcome), "danger");
+        return;
+      }
 
       if (workflowVisualFallbackAllowed() && workflowStepNeedsVisualFallback(step, record, observed.snapshot)) {
         step = await requestVisualWorkflowStep(record, observed.snapshot);
+        lastStep = step;
         workflowRun = step.run;
         for (const warning of step.warnings || []) addCollectionLog(`Workflow visual fallback: ${warning}`);
         renderWorkflowRun();
@@ -2104,21 +2386,59 @@ async function runWorkflowLoop() {
 
       let stepAction = step.action || null;
       if (stepAction) {
-        let actionOk;
+        let actionOutcome;
         try {
-          actionOk = await executeWorkflowAction(stepAction, record, observed.snapshot);
+          actionOutcome = await executeWorkflowAction(
+            stepAction,
+            record,
+            observed.snapshot,
+            step.postcondition,
+            step.planningMode
+          );
         } catch (error) {
           if (!workflowVisualFallbackAllowed() || step.visualFallbackUsed ||
+              step.allowVisualFallback === false ||
               workflowVisualFallbackStates.has(workflowVisualFallbackStateKey(record, observed.snapshot)) ||
               !workflowActionErrorNeedsVisualFallback(error, stepAction)) throw error;
           addCollectionLog(`Workflow: selector navigation failed; retrying once with full-page visual context.`);
           step = await requestVisualWorkflowStep(record, observed.snapshot);
+          lastStep = step;
           workflowRun = step.run;
           stepAction = step.action || null;
           if (!stepAction) throw new Error(`Selector navigation failed and visual fallback found no safe action: ${error.message}`);
-          actionOk = await executeWorkflowAction(stepAction, record, observed.snapshot);
+          actionOutcome = await executeWorkflowAction(
+            stepAction,
+            record,
+            observed.snapshot,
+            step.postcondition,
+            step.planningMode
+          );
         }
-        if (!actionOk) break;
+        if (actionOutcome.status === "stopped") break;
+        await persistWorkflowGoalOutcome(
+          record,
+          step,
+          actionOutcome,
+          actionOutcome.method || (["visualClick", "visualType"].includes(stepAction.type) ? "visual" : "dom")
+        );
+        if (actionOutcome.status === "failed") {
+          const goal = String(step.goal || step.postcondition?.kind || "workflow_action");
+          const localFailures = (failedPostconditions.get(goal) || 0) + 1;
+          const attemptField = actionOutcome.method === "observation" ? "observations" : actionOutcome.method;
+          const persistedFailures = Number(
+            persistedWorkflowGoal(record.id, goal)?.attempts?.[attemptField] || 0
+          );
+          const failures = Math.max(localFailures, persistedFailures);
+          failedPostconditions.set(goal, failures);
+          const details = workflowFailureDetails(record, step, actionOutcome, failures);
+          addCollectionLog(details);
+          if (failures >= 3) {
+            setWorkflowStatus(details, "danger");
+            return;
+          }
+          continue;
+        }
+        failedPostconditions.delete(String(step.goal || step.postcondition?.kind || "workflow_action"));
         noProgress = 0;
         continue;
       }
@@ -2133,9 +2453,21 @@ async function runWorkflowLoop() {
         return;
       }
 
-      noProgress += step.fieldsUpdated?.length ? 0 : 1;
+      const persistedNoProgress = Number(
+        persistedWorkflowGoal(record.id, step.goal)?.exploration?.exhaustedObservations || 0
+      );
+      noProgress = step.fieldsUpdated?.length
+        ? 0
+        : Math.max(noProgress + 1, persistedNoProgress);
       if (noProgress >= 3) {
-        setWorkflowStatus("Workflow paused: no safe progress was found after three observations.", "danger");
+        const noProgressOutcome = {
+          status: "failed",
+          reasonCode: "workflow_no_safe_progress",
+          method: "observation",
+          snapshot: observed.snapshot
+        };
+        await persistWorkflowGoalOutcome(record, step, noProgressOutcome, "observation");
+        setWorkflowStatus(workflowFailureDetails(record, step, noProgressOutcome, noProgress), "danger");
         return;
       }
     }
@@ -2143,7 +2475,27 @@ async function runWorkflowLoop() {
     if (error.name === "AbortError") {
       setWorkflowStatus("Workflow stopped.", "danger");
     } else {
-      setWorkflowStatus(`Workflow paused: ${error.message}`, "danger");
+      const errorOutcome = {
+        status: "failed",
+        reasonCode: "workflow_execution_error",
+        method: "observation"
+      };
+      const errorStep = lastStep || {
+        goal: lastRecord?.goalState?.currentGoalId || "",
+        planningMode: "deterministic",
+        pageState: null,
+        action: null,
+        postcondition: null,
+        correlationId: ""
+      };
+      if (lastRecord) {
+        try {
+          await persistWorkflowGoalOutcome(lastRecord, errorStep, errorOutcome, "observation");
+        } catch (_) {
+          // The local error remains visible even if backend failure persistence is unavailable.
+        }
+      }
+      setWorkflowStatus(`${workflowFailureDetails(lastRecord, errorStep, errorOutcome)} Error: ${error.message}`, "danger");
     }
   } finally {
     workflowAbortController = null;
@@ -2154,7 +2506,10 @@ async function runWorkflowLoop() {
 
 async function downloadWorkflowExport(kind) {
   if (!workflowRun?.id) return;
-  const response = await fetch(`${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/export.${kind}`, {
+  const path = kind === "diagnostics"
+    ? "diagnostics.json"
+    : `export.${kind}`;
+  const response = await fetch(`${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/${path}`, {
     headers: backendToken ? { Authorization: `Bearer ${backendToken}` } : {}
   });
   if (!response.ok) throw new Error(`Export failed: ${response.status}`);
@@ -2162,7 +2517,9 @@ async function downloadWorkflowExport(kind) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `${workflowRun.id}.${kind}`;
+  link.download = kind === "diagnostics"
+    ? `${workflowRun.id}-diagnostics.json`
+    : `${workflowRun.id}.${kind}`;
   document.body.appendChild(link);
   link.click();
   link.remove();
@@ -2565,7 +2922,7 @@ async function readCurrentPage() {
 }
 
 function actionNeedsPreview(action) {
-  return ["click", "type", "submit", "visualClick"].includes(String(action?.type || ""));
+  return ["click", "type", "submit", "visualClick", "visualType"].includes(String(action?.type || ""));
 }
 
 async function previewPageAction(action) {
@@ -2757,7 +3114,7 @@ async function executeActionWithPreviewAndRetry(action, options = {}) {
   const previewError = resultError(preview);
 
   if (previewError) {
-    if (action?.type === "visualClick") {
+    if (["visualClick", "visualType"].includes(action?.type)) {
       return { action, result: { error: previewError }, attempts: 1, retried: false };
     }
     return retryActionAfterRefresh(action, historyId, previewError, originalPageData, options);
@@ -2777,7 +3134,7 @@ async function executeActionWithPreviewAndRetry(action, options = {}) {
   const actionError = resultError(result);
 
   if (actionError) {
-    if (action?.type === "visualClick") {
+    if (["visualClick", "visualType"].includes(action?.type)) {
       return { action, result, attempts: 1, retried: false };
     }
     return retryActionAfterRefresh(action, historyId, actionError, originalPageData, options);
@@ -3501,6 +3858,10 @@ workflowCsvBtn.addEventListener("click", () => {
 
 workflowMdBtn.addEventListener("click", () => {
   downloadWorkflowExport("md").catch(error => setWorkflowStatus(error.message, "danger"));
+});
+
+workflowDiagnosticsBtn.addEventListener("click", () => {
+  downloadWorkflowExport("diagnostics").catch(error => setWorkflowStatus(error.message, "danger"));
 });
 
 workflowDeleteBtn.addEventListener("click", async () => {

@@ -5,6 +5,7 @@ const ALLOWED_EVENT_TYPES = new Set([
   "provider_response",
   "provider_error",
   "context_resolved",
+  "workflow_planning",
   "workflow_action",
   "workflow_retry",
   "workflow_stopped",
@@ -14,7 +15,30 @@ const ALLOWED_EVENT_TYPES = new Set([
 const ALLOWED_RESULTS = new Set(["started", "succeeded", "failed", "blocked", "stopped", "cache_hit", "cache_miss"]);
 const ALLOWED_PHASES = new Set(["queued", "patient_search", "chartbook", "comorbidities", "laboratory", "radiology", "operations", "medications", "validation", "review", "complete"]);
 const ALLOWED_PROVIDERS = new Set(["openai_api_key", "claude_api_key", "openai_signin_codex", "deepseek_r1_ollama", "gpt_oss_20b_ollama"]);
-const ALLOWED_ACTION_TYPES = new Set(["", "scroll", "click", "visualClick", "type", "wait", "extract", "readFormValues", "dismissAlert", "navigateCurrentUrl"]);
+const ALLOWED_ACTION_TYPES = new Set(["", "scroll", "click", "visualClick", "visualType", "type", "wait", "extract", "readFormValues", "dismissAlert", "navigateCurrentUrl"]);
+const ALLOWED_PLANNING_MODES = new Set(["", "provider", "deterministic", "exploration"]);
+const ALLOWED_REASON_CODES = new Set([
+  "",
+  "trakcare_search_controls_not_observed",
+  "trakcare_urn_state_unobserved",
+  "trakcare_urn_mismatch",
+  "trakcare_urn_empty",
+  "trakcare_find_control_not_observed",
+  "trakcare_urn_matches",
+  "trakcare_urn_value_not_applied",
+  "trakcare_patient_list_not_opened",
+  "trakcare_unknown_postcondition",
+  "workflow_scroll_position_unchanged",
+  "workflow_field_value_unchanged",
+  "workflow_destination_not_opened",
+  "workflow_observation_unchanged",
+  "workflow_cdp_fallback_failed",
+  "workflow_execution_error",
+  "workflow_no_safe_progress",
+  "workflow_exploring_unfinished_region",
+  "workflow_stopped"
+]);
+const ALLOWED_POSTCONDITION_RESULTS = new Set(["", "verified", "failed", "stopped"]);
 
 function finiteNumber(value, fallback = 0) {
   const number = Number(value);
@@ -63,6 +87,9 @@ export function sanitizeDiagnosticEvent(input = {}) {
     model: fingerprint(input.model),
     providerRequestId: fingerprint(input.providerRequestId),
     actionType: allowedValue(input.actionType, ALLOWED_ACTION_TYPES),
+    planningMode: allowedValue(input.planningMode, ALLOWED_PLANNING_MODES),
+    reasonCode: allowedValue(input.reasonCode, ALLOWED_REASON_CODES),
+    postconditionResult: allowedValue(input.postconditionResult, ALLOWED_POSTCONDITION_RESULTS),
     recordOrdinal: Math.max(0, Math.floor(finiteNumber(input.recordOrdinal))),
     latencyMs: finiteNumber(input.latencyMs),
     inputTokens: finiteNumber(input.inputTokens),
@@ -74,6 +101,11 @@ export function sanitizeDiagnosticEvent(input = {}) {
     evidenceCoveragePercent: Math.min(100, finiteNumber(input.evidenceCoveragePercent)),
     cacheHit: Boolean(input.cacheHit),
     visualFallback: Boolean(input.visualFallback),
+    cdpFallback: Boolean(input.cdpFallback),
+    discoveredFrameCount: Math.floor(finiteNumber(input.discoveredFrameCount)),
+    accessibleFrameCount: Math.floor(finiteNumber(input.accessibleFrameCount)),
+    observedElementCount: Math.floor(finiteNumber(input.observedElementCount)),
+    observedFormValueCount: Math.floor(finiteNumber(input.observedFormValueCount)),
     tileCount: Math.floor(finiteNumber(input.tileCount))
   };
 }
@@ -119,9 +151,23 @@ export class DiagnosticsRegistry {
         providerRequestId: latest.providerRequestId,
         evidenceCoveragePercent: latest.evidenceCoveragePercent,
         foundFieldCount: latest.foundFieldCount,
-        unresolvedFieldCount: latest.unresolvedFieldCount
+        unresolvedFieldCount: latest.unresolvedFieldCount,
+        actionType: latest.actionType,
+        planningMode: latest.planningMode,
+        reasonCode: latest.reasonCode,
+        postconditionResult: latest.postconditionResult,
+        retryCount: latest.retryCount,
+        discoveredFrameCount: latest.discoveredFrameCount,
+        accessibleFrameCount: latest.accessibleFrameCount,
+        observedElementCount: latest.observedElementCount,
+        observedFormValueCount: latest.observedFormValueCount,
+        cdpFallback: latest.cdpFallback
       } : null
     };
+  }
+
+  events(runId) {
+    return (this.runs.get(safeToken(runId)) || []).map(event => ({ ...event }));
   }
 
   delete(runId) {

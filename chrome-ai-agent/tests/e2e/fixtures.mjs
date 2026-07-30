@@ -97,6 +97,16 @@ export async function observeActivePage(panel, taskId) {
   return result;
 }
 
+export async function observeWorkflowPage(panel, taskId) {
+  const result = await sendExtensionMessage(panel, {
+    type: "GET_WORKFLOW_PAGE_CONTEXT",
+    taskId
+  });
+  expect(result?.error, result?.error).toBeFalsy();
+  expect(result?.page?.target?.tabId).toEqual(expect.any(Number));
+  return result;
+}
+
 export function actionFor(result, selector, type = "click", extra = {}) {
   const element = result.page.elements.find(candidate => candidate.selector === selector);
   return {

@@ -36,6 +36,38 @@ npm run test:e2e
 The end-to-end suite uses local deterministic fixtures and does not require
 provider credentials or live model calls.
 
+## TrakCare Workflow Mode
+
+Workflow Mode persists a contract-driven goal sequence for every queued
+patient. It observes up to 128 frames, classifies captured TrakCare page states,
+and combines semantic controls with flexible model-planned navigation. It can
+click, type into observed read-only search controls, navigate, and scroll both
+documents and nested scrollable regions without relying on generated CSS IDs.
+
+Patient Search remains deterministic: Workflow Mode selects URN rather than
+MRN, substitutes the queued identifier locally through `{{URN}}`, verifies the
+field value, activates the semantic Find control, and verifies Patient List.
+A different nonempty URN pauses immediately.
+
+Each subsequent goal supplies the planner with its page states, navigation
+instruction, and only its allowed field contracts. The contracts cover all 36
+approved study fields and their date/rule semantics. Discharge antibiotics are
+classified from the **All Meds** Priority column; a separate Discharge Meds
+destination is not required.
+
+Every state-changing action must satisfy a local postcondition. Execution
+escalates from normal DOM events to a selector-backed CDP retry, then—only when
+policy permits—to a fresh full-page visual action. Visual typing is limited to
+the Patient Search URN field and literal `{{URN}}`; the actual URN is
+substituted only inside the extension.
+
+Failures are persisted with the goal, page state, action/method, postcondition,
+attempt, reason code, and a safe explanation. Use **Diagnostics JSON** in the
+side panel to download the troubleshooting bundle. No additional setup is
+required beyond the normal extension/backend setup. The live synthetic-patient
+staging checklist is in
+[docs/workflow-mode-staging.md](docs/workflow-mode-staging.md).
+
 ## Synthetic Page Contract Capture
 
 Open **Page Contract Capture** in the side panel, navigate an authorized

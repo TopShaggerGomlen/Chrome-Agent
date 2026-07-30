@@ -1,6 +1,8 @@
 import {
+  classifyTrakCarePage,
   isTrakCareReadOnlyAction,
   isTrakCarePhaseTransitionAllowed,
+  planTrakCareNavigation,
   trakCarePhaseInstruction
 } from "./trakcare-adapter.js";
 
@@ -24,6 +26,12 @@ function genericReadOnlyAction(profile, action) {
 
 const GENERIC_ADAPTER = {
   id: "generic-browser-read-only",
+  deterministicNavigation() {
+    return null;
+  },
+  classifyPage() {
+    return null;
+  },
   phaseInstruction(profile, phase) {
     return profile.phaseInstructions?.[phase] || "Observe the current page, use direct evidence only, and avoid write controls.";
   },
@@ -35,6 +43,12 @@ const GENERIC_ADAPTER = {
 const TRAKCARE_ADAPTER = {
   ...GENERIC_ADAPTER,
   id: "trakcare-chartbook",
+  deterministicNavigation(_profile, record, page) {
+    return planTrakCareNavigation({ record, page });
+  },
+  classifyPage(_profile, page) {
+    return classifyTrakCarePage(page);
+  },
   phaseInstruction(_profile, phase) {
     return trakCarePhaseInstruction(phase);
   },
