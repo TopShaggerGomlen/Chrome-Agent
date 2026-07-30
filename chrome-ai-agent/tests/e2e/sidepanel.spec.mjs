@@ -706,7 +706,7 @@ test("Active Problems page advancement requires a scoped structural change", asy
           tag: "button",
           role: "button",
           ariaLabel: "active problems previous page",
-          selector: "#PAProblem_List_0-misc-prevPage",
+          selector: "#generated-previous",
           disabled: true
         },
         {
@@ -714,7 +714,7 @@ test("Active Problems page advancement requires a scoped structural change", asy
           tag: "button",
           role: "button",
           ariaLabel: "active problems next page",
-          selector: "#PAProblem_List_0-misc-nextPage",
+          selector: "#generated-next",
           disabled: false
         }
       ]
@@ -771,7 +771,7 @@ test("Active Problems page advancement requires a scoped structural change", asy
           disabled: false
         }]
       }, {}),
-      noScopedPaginator: window.evaluateWorkflowPostcondition(postcondition, {
+      terminalWithoutPaginator: window.evaluateWorkflowPostcondition(postcondition, {
         ...pageOne,
         elements: []
       }, {}),
@@ -810,10 +810,7 @@ test("Active Problems page advancement requires a scoped structural change", asy
     ok: false,
     reasonCode: "trakcare_active_problems_page_unchanged"
   });
-  expect(results.noScopedPaginator).toEqual({
-    ok: false,
-    reasonCode: "trakcare_active_problems_paginator_unscoped"
-  });
+  expect(results.terminalWithoutPaginator).toEqual({ ok: true, reasonCode: "" });
   expect(results.unobserved).toEqual({
     ok: false,
     reasonCode: "trakcare_active_problems_not_observed"

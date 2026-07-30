@@ -50,27 +50,12 @@ function exactPaginators(page) {
     .filter(candidate => candidate.values.includes(NEXT_LABEL) || candidate.values.includes(PREVIOUS_LABEL));
 }
 
-function activeProblemsPanelScope(element) {
-  const capturedValues = [element?.selector, element?.name]
-    .map(value => String(value || "").trim().replace(/^#/, ""));
-  for (const value of capturedValues) {
-    const match = value.match(/^(.+)-misc-(?:next|prev)page$/i);
-    const scope = match?.[1] || "";
-    if (/(?:^|[_-])(?:pa)?problems?(?:[_-]|$)/i.test(scope)) return normalized(scope);
-  }
-  return "";
-}
-
-function belongsToPanelScope(element, panelScope) {
-  return [element?.selector, element?.name]
-    .map(value => normalized(String(value || "").trim().replace(/^#/, "")))
-    .some(value => value === panelScope || value.startsWith(`${panelScope}-`) || value.startsWith(`${panelScope}_`));
-}
-
 function activeProblemsChunks(page, frameId) {
-  return (page?.chunks || [])
-    .filter(chunk => Number(chunk?.frameId || 0) === frameId &&
-      /\bactive\s+problems\b/.test(normalized(chunk?.heading)))
+  const frameChunks = (page?.chunks || [])
+    .filter(chunk => Number(chunk?.frameId || 0) === frameId);
+  const scopedChunks = frameChunks.filter(chunk =>
+    /\bactive\s+problems\b/.test(normalized(chunk?.heading)));
+  return (scopedChunks.length ? scopedChunks : frameChunks)
     .map(chunk => [
       Number(chunk?.frameId || 0),
       String(chunk?.chunkId || ""),
@@ -78,25 +63,20 @@ function activeProblemsChunks(page, frameId) {
     ]);
 }
 
-function inspectionSignature(page, frameId, panelScope, paginators) {
-  const paginationElements = new Set(paginators.map(candidate => candidate.element));
+function activeProblemsHeadingFrames(page) {
+  return [...new Set((page?.chunks || [])
+    .filter(chunk => /\bactive\s+problems\b/.test(normalized(chunk?.heading)))
+    .map(chunk => Number(chunk?.frameId || 0)))];
+}
+
+function inspectionSignature(page, frameId, paginators) {
   const chunks = activeProblemsChunks(page, frameId);
-  const rowControls = (page?.elements || [])
-    .filter(element => Number(element?.frameId || 0) === frameId &&
-      belongsToPanelScope(element, panelScope) && !paginationElements.has(element))
-    .map(element => [
-      normalized(element?.role),
-      normalized(element?.tag),
-      normalized(element?.type),
-      semanticValues(element),
-      Boolean(element?.disabled)
-    ]);
   const controls = paginators.map(({ element, values }) => [
     Number(element?.frameId || 0),
     values.filter(value => value === NEXT_LABEL || value === PREVIOUS_LABEL),
     Boolean(element?.disabled)
   ]);
-  return fnv1a({ title: normalized(page?.title), chunks, rowControls, controls });
+  return fnv1a({ title: normalized(page?.title), chunks, rowControls: [], controls });
 }
 
 function unrecognized(reasonCode) {
@@ -116,18 +96,21 @@ export function inspectActiveProblemsPage(page) {
   }
 
   const paginators = exactPaginators(page);
-  if (!paginators.length) return unrecognized("active_problems_paginator_unscoped");
   const nextPaginators = paginators.filter(candidate => candidate.values.includes(NEXT_LABEL));
   const previousPaginators = paginators.filter(candidate => candidate.values.includes(PREVIOUS_LABEL));
   const frames = [...new Set(paginators.map(candidate => Number(candidate.element?.frameId || 0)))];
-  const panelScopes = [...new Set(paginators.map(candidate => activeProblemsPanelScope(candidate.element)))];
-  if (nextPaginators.length > 1 || previousPaginators.length > 1 || frames.length > 1 ||
-      panelScopes.length !== 1 || !panelScopes[0]) {
+  const headingFrames = activeProblemsHeadingFrames(page);
+  if (nextPaginators.length > 1 || previousPaginators.length > 1 || frames.length > 1) {
+    return unrecognized("active_problems_paginator_unscoped");
+  }
+  if (frames.length === 1 && headingFrames.length && !headingFrames.includes(frames[0])) {
+    return unrecognized("active_problems_paginator_unscoped");
+  }
+  if (!frames.length && headingFrames.length > 1) {
     return unrecognized("active_problems_paginator_unscoped");
   }
 
-  const frameId = frames[0] ?? 0;
-  const panelScope = panelScopes[0];
+  const frameId = frames[0] ?? headingFrames[0] ?? 0;
   const nextElement = nextPaginators[0]?.element || null;
   const next = nextElement && !nextElement.disabled ? {
     selector: String(nextElement.selector || ""),
@@ -136,7 +119,7 @@ export function inspectActiveProblemsPage(page) {
   } : null;
   return {
     recognized: true,
-    signature: inspectionSignature(page, frameId, panelScope, paginators),
+    signature: inspectionSignature(page, frameId, paginators),
     frameId,
     next,
     terminal: !next,
@@ -197,7 +180,11 @@ export function planActiveProblemsTraversal(record, page) {
   const state = traversalState(record);
   if (!state) return null;
   const inspection = inspectActiveProblemsPage(page);
-  if (!inspection.recognized) return null;
+  if (!inspection.recognized) return decision("blocked", inspection, {
+    reasonCode: inspection.reasonCode === "active_problems_not_observed"
+      ? "trakcare_active_problems_not_observed"
+      : "trakcare_active_problems_paginator_unscoped"
+  });
   if (state.exhausted) return decision("finalize", inspection, {
     reasonCode: "active_problems_traversal_complete"
   });

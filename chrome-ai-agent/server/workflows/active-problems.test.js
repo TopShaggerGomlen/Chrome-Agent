@@ -37,13 +37,13 @@ function activeProblemsPage(elements) {
 
 test("recognizes the unique enabled Active Problems Next control", () => {
   const pageOne = activeProblemsPage([
-    control("Active Problems Next Page", "#PAProblem_List_0-misc-nextPage", 4),
+    control("Active Problems Next Page", "#generated-control-47", 4),
     control("Patient History Next Page", "#PAPatMas_ListHistory_0-misc-nextPage", 4),
   ]);
 
   const inspection = inspectActiveProblemsPage(pageOne);
   assert.equal(inspection.recognized, true);
-  assert.equal(inspection.next.selector, "#PAProblem_List_0-misc-nextPage");
+  assert.equal(inspection.next.selector, "#generated-control-47");
   assert.equal(inspection.terminal, false);
   assert.match(inspection.signature, /^[a-f0-9]{8}$/);
 });
@@ -90,13 +90,14 @@ test("binds Active Problems signatures to the scoped frame and panel", () => {
   assert.equal(inspectActiveProblemsPage(otherPanelChanged).signature, signature);
 });
 
-test("fails closed when Active Problems paginator scope is absent", () => {
+test("treats an Active Problems page with no exact Next as terminal", () => {
   const inspection = inspectActiveProblemsPage(activeProblemsPage([
     control("Patient History Next Page", "#PAPatMas_ListHistory_0-misc-nextPage", 4)
   ]));
 
-  assert.equal(inspection.recognized, false);
-  assert.equal(inspection.reasonCode, "active_problems_paginator_unscoped");
+  assert.equal(inspection.recognized, true);
+  assert.equal(inspection.next, null);
+  assert.equal(inspection.terminal, true);
 });
 
 test("rejects duplicate exact Active Problems Next controls", () => {
@@ -107,6 +108,19 @@ test("rejects duplicate exact Active Problems Next controls", () => {
 
   assert.equal(inspection.recognized, false);
   assert.equal(inspection.reasonCode, "active_problems_paginator_unscoped");
+});
+
+test("returns one blocked decision instead of provider fallback when Next is ambiguous", () => {
+  const record = activeProblemsRecord();
+  const decision = planActiveProblemsTraversal(record, activeProblemsPage([
+    control("Active Problems Next Page", "#first", 4),
+    control("Active Problems Next Page", "#second", 4)
+  ]));
+
+  assert.equal(decision.kind, "blocked");
+  assert.equal(decision.action, null);
+  assert.equal(decision.reasonCode, "trakcare_active_problems_paginator_unscoped");
+  assert.equal(decision.suppressProviderActions, true);
 });
 
 test("rejects exact Active Problems pagination controls split across frames", () => {

@@ -1770,27 +1770,12 @@ function activeProblemsPaginators(snapshot) {
       candidate.values.includes(ACTIVE_PROBLEMS_PREVIOUS_LABEL));
 }
 
-function activeProblemsPanelScope(element) {
-  const capturedValues = [element?.selector, element?.name]
-    .map(value => String(value || "").trim().replace(/^#/, ""));
-  for (const value of capturedValues) {
-    const match = value.match(/^(.+)-misc-(?:next|prev)page$/i);
-    const scope = match?.[1] || "";
-    if (/(?:^|[_-])(?:pa)?problems?(?:[_-]|$)/i.test(scope)) return activeProblemsNormalized(scope);
-  }
-  return "";
-}
-
-function activeProblemsElementBelongsToPanel(element, panelScope) {
-  return [element?.selector, element?.name]
-    .map(value => activeProblemsNormalized(String(value || "").trim().replace(/^#/, "")))
-    .some(value => value === panelScope || value.startsWith(`${panelScope}-`) || value.startsWith(`${panelScope}_`));
-}
-
 function activeProblemsChunks(snapshot, frameId) {
-  return (snapshot?.chunks || [])
-    .filter(chunk => Number(chunk?.frameId || 0) === Number(frameId || 0) &&
-      /\bactive\s+problems\b/.test(activeProblemsNormalized(chunk?.heading)))
+  const frameChunks = (snapshot?.chunks || [])
+    .filter(chunk => Number(chunk?.frameId || 0) === Number(frameId || 0));
+  const scopedChunks = frameChunks.filter(chunk =>
+    /\bactive\s+problems\b/.test(activeProblemsNormalized(chunk?.heading)));
+  return (scopedChunks.length ? scopedChunks : frameChunks)
     .map(chunk => [
       Number(chunk?.frameId || 0),
       String(chunk?.chunkId || ""),
@@ -1798,19 +1783,8 @@ function activeProblemsChunks(snapshot, frameId) {
     ]);
 }
 
-function activeProblemsSignature(snapshot, frameId, panelScope, paginators) {
-  const paginationElements = new Set(paginators.map(candidate => candidate.element));
+function activeProblemsSignature(snapshot, frameId, paginators) {
   const chunks = activeProblemsChunks(snapshot, frameId);
-  const rowControls = (snapshot?.elements || [])
-    .filter(element => Number(element?.frameId || 0) === Number(frameId || 0) &&
-      activeProblemsElementBelongsToPanel(element, panelScope) && !paginationElements.has(element))
-    .map(element => [
-      activeProblemsNormalized(element?.role),
-      activeProblemsNormalized(element?.tag),
-      activeProblemsNormalized(element?.type),
-      activeProblemsSemanticValues(element),
-      Boolean(element?.disabled)
-    ]);
   const controls = paginators.map(({ element, values }) => [
     Number(element?.frameId || 0),
     values.filter(value => value === ACTIVE_PROBLEMS_NEXT_LABEL || value === ACTIVE_PROBLEMS_PREVIOUS_LABEL),
@@ -1819,7 +1793,7 @@ function activeProblemsSignature(snapshot, frameId, panelScope, paginators) {
   return workflowRegionHash({
     title: activeProblemsNormalized(snapshot?.title),
     chunks,
-    rowControls,
+    rowControls: [],
     controls
   });
 }
@@ -2109,13 +2083,11 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
     const previousPaginators = paginators.filter(candidate =>
       candidate.values.includes(ACTIVE_PROBLEMS_PREVIOUS_LABEL));
     const paginatorFrames = [...new Set(paginators.map(candidate => Number(candidate.element?.frameId || 0)))];
-    const panelScopes = [...new Set(paginators.map(candidate => activeProblemsPanelScope(candidate.element)))];
-    if (!paginators.length || nextPaginators.length > 1 || previousPaginators.length > 1 || paginatorFrames.length > 1 ||
-        panelScopes.length !== 1 || !panelScopes[0] ||
+    if (nextPaginators.length > 1 || previousPaginators.length > 1 || paginatorFrames.length > 1 ||
         (paginatorFrames.length === 1 && paginatorFrames[0] !== expectedFrameId)) {
       return { ok: false, reasonCode: "trakcare_active_problems_paginator_unscoped" };
     }
-    const signature = activeProblemsSignature(snapshot, expectedFrameId, panelScopes[0], paginators);
+    const signature = activeProblemsSignature(snapshot, expectedFrameId, paginators);
     if (signature === String(postcondition.previousSignature || "")) {
       return { ok: false, reasonCode: "trakcare_active_problems_page_unchanged" };
     }

@@ -683,7 +683,7 @@ test("Active Problems extracts before deterministic pagination and completes onl
     record.phase = "comorbidities";
     await writeFile(runPath, `${JSON.stringify(persisted, null, 2)}\n`);
 
-    const page = ({ terminal }) => ({
+    const page = ({ terminal, duplicate = false }) => ({
       fullPage: {
         title: "Active Problems",
         url: "https://fixture.invalid/active-problems",
@@ -698,22 +698,21 @@ test("Active Problems extracts before deterministic pagination and completes onl
             role: "button",
             text: "Clinical Assessment"
           },
-          ...(terminal ? [{
+          ...(!terminal ? [{
             frameId: 0,
-            selector: "#PAProblem_List_0-misc-prevPage",
-            shadowPath: [],
-            tag: "button",
-            role: "button",
-            ariaLabel: "active problems previous page",
-            disabled: true
-          }] : [{
-            frameId: 0,
-            selector: "#PAProblem_List_0-misc-nextPage",
+            selector: "#generated-active-problems-next",
             shadowPath: [],
             tag: "button",
             role: "button",
             ariaLabel: "active problems next page"
-          }])
+          }, ...(duplicate ? [{
+            frameId: 0,
+            selector: "#generated-active-problems-next-duplicate",
+            shadowPath: [],
+            tag: "button",
+            role: "button",
+            ariaLabel: "active problems next page"
+          }] : [])] : [])
         ]
       }
     });
@@ -776,6 +775,12 @@ test("Active Problems extracts before deterministic pagination and completes onl
     assert.equal((await visualAttempt.json()).code, "ACTIVE_PROBLEMS_DOM_CONTEXT_REQUIRED");
     assert.equal(fakeOllama.requestCount(), 0);
 
+    const ambiguous = await plan(page({ terminal: false, duplicate: true }));
+    assert.equal(ambiguous.action, null);
+    assert.equal(ambiguous.planningMode, "deterministic");
+    assert.equal(ambiguous.reasonCode, "trakcare_active_problems_paginator_unscoped");
+    assert.equal(fakeOllama.requestCount(), 0);
+
     fakeOllama.setOutput({ reply: "Observed.", done: true, phase: "comorbidities", action: providerAction, fields: [found, ...unresolved], warnings: [] });
     const first = await plan(page({ terminal: false }));
     assert.equal(first.action, null);
@@ -789,7 +794,7 @@ test("Active Problems extracts before deterministic pagination and completes onl
 
     const next = await plan(page({ terminal: false }));
     assert.equal(next.action.type, "click");
-    assert.equal(next.action.selector, "#PAProblem_List_0-misc-nextPage");
+    assert.equal(next.action.selector, "#generated-active-problems-next");
     assert.equal(next.planningMode, "deterministic");
     assert.equal(next.completesGoal, false);
     assert.doesNotMatch(next.reply, /Patient Search/i);
