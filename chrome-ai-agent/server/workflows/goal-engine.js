@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export const CONTRACT_GOAL_VERSION = 5;
+export const CONTRACT_GOAL_VERSION = 6;
 
 const GOAL_INSTRUCTIONS = Object.freeze({
   "patient_search.return_to_search": "Use the top-left main menu and the semantic Care Provider Review control to return to Patient Episode Search. If the URL changes but the pane is stale, request a same-URL repaint.",
@@ -64,6 +64,8 @@ const FAILURE_MESSAGES = Object.freeze({
   trakcare_top_episode_epr_unscoped: "EPR could not be associated uniquely with the top episode menu.",
   trakcare_active_problems_not_opened: "Selecting EPR did not open Active Problems.",
   trakcare_operative_forms_submenu_load_timeout: "Operations expanded, but Operative Forms did not finish loading within 10 seconds.",
+  trakcare_anaesthesia_clearance_not_observed: "The selected Anaesthesia Clearance page was not observed.",
+  trakcare_asa_not_found_after_clearance_review: "ASA Classification was not found after reviewing Anaesthesia Clearance.",
   workflow_restart_required: "The run uses an older navigation contract and must be restarted.",
   workflow_scroll_position_unchanged: "The selected scroll region did not move.",
   workflow_field_value_unchanged: "Typing did not apply a new value to the intended field.",
@@ -71,6 +73,10 @@ const FAILURE_MESSAGES = Object.freeze({
   workflow_observation_unchanged: "The action produced no observable page change.",
   workflow_cdp_fallback_failed: "DOM execution failed its postcondition and the guarded CDP fallback also failed.",
   workflow_execution_error: "The workflow step encountered an execution or observation error.",
+  workflow_action_stale_context: "The page changed while the action was being applied.",
+  workflow_action_stale_target: "The action target changed before it could be applied.",
+  workflow_action_frame_inaccessible: "The planned frame was no longer accessible.",
+  workflow_action_blocked: "The action target was blocked or disabled.",
   workflow_no_safe_progress: "No safe action, field evidence, or unexplored scroll region remained."
 });
 
@@ -307,15 +313,21 @@ export function recordContractFieldEvidence(record, fieldIds = [], completion = 
   const supplied = [...new Set((fieldIds || []).map(String).filter(Boolean))];
   const invalid = supplied.find(fieldId => !allowed.has(fieldId));
   if (invalid) throw new Error(`${invalid} is not part of active goal ${goal.id}.`);
-  const reusableFieldIds = goal.id === "comorbidities.anaesthesia_comments"
+  const anaesthesiaGoal = goal.id === "comorbidities.anaesthesia_comments";
+  const reusableFieldIds = anaesthesiaGoal
     ? ["K", "M", "N"].filter(fieldId =>
       ["found", "not_applicable", "unresolved"].includes(record.fields?.[fieldId]?.status)
     )
     : [];
+  const acceptedSupplied = anaesthesiaGoal
+    ? supplied.filter(fieldId => fieldId !== "Y" || (
+      completion.pageStateId === "anaesthesia_clearance" && record.fields?.Y?.status === "found"
+    ))
+    : supplied;
   goal.resolvedFieldIds = [...new Set([
     ...(goal.resolvedFieldIds || []),
     ...reusableFieldIds,
-    ...supplied
+    ...acceptedSupplied
   ])]
     .filter(fieldId => allowed.has(fieldId));
   if (!allowed.size || goal.resolvedFieldIds.length < allowed.size) return false;

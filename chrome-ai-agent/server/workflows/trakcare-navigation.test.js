@@ -427,7 +427,6 @@ test("Anaesthesia Comments rejects Current Operation Operative Forms duplicated 
 });
 
 for (const accessibleName of [
-  OPERATIVE_FORMS_ACCESSIBLE_NAME,
   OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
   OPERATIVE_FORMS_SELECTED_ACCESSIBLE_NAME
 ]) {
@@ -458,6 +457,34 @@ for (const accessibleName of [
     assert.equal(decision.allowVisualFallback, false);
   });
 }
+
+test("Anaesthesia Comments waits for loading Operative Forms instead of clicking it", () => {
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = { operationsExpanded: true, operationsFrameId: 0 };
+  const decision = navigation.planTrakCareNavigation({
+    record,
+    page: patientSummaryPage([patientSummaryControl(OPERATIVE_FORMS_ACCESSIBLE_NAME, "#loading-operative")])
+  });
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.action.type, "wait");
+  assert.equal(decision.reasonCode, "trakcare_operative_forms_loading");
+  assert.deepEqual(decision.postcondition, { kind: "trakcare_operative_forms_control_observed", frameId: 0 });
+});
+
+test("a unique Anaesthesia Clearance row requires the clearance page", () => {
+  const decision = navigation.planTrakCareNavigation({
+    record: anaesthesiaCommentsRecord(),
+    page: {
+      title: "Operative Forms", text: "Operative Forms", chunks: [], formValues: [],
+      elements: [patientSummaryControl("Anaesthesia Clearance Row 3", "#clearance-row-3")]
+    }
+  });
+  assert.equal(decision.action.selector, "#clearance-row-3");
+  assert.deepEqual(decision.postcondition, {
+    kind: "page_matches_contract", contractId: "anaesthesia_clearance",
+    failureReasonCode: "trakcare_anaesthesia_clearance_not_observed"
+  });
+});
 
 test("Anaesthesia Comments blocks when the required Operations or Operative Forms control is missing", () => {
   const operationsMissing = navigation.planTrakCareNavigation({

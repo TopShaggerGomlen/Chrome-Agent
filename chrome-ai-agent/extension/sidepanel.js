@@ -847,8 +847,22 @@ function retryableSelectorError(error) {
     "shadow host not found",
     "closed or inaccessible",
     "target element is not visible",
-    "could not run action in frame"
+    "could not run action in frame",
+    "page document changed",
+    "url changed",
+    "planning context expired",
+    "action target changed",
+    "action target no longer matches"
   ].some(fragment => text.includes(fragment));
+}
+
+function workflowActionErrorReasonCode(error) {
+  const text = String(error?.message || error || "").toLowerCase();
+  if (text.includes("page document changed") || text.includes("url changed") || text.includes("planning context expired")) return "workflow_action_stale_context";
+  if (text.includes("action target changed") || text.includes("action target no longer matches") || text.includes("selector")) return "workflow_action_stale_target";
+  if (text.includes("frame") || text.includes("closed or inaccessible")) return "workflow_action_frame_inaccessible";
+  if (text.includes("blocked") || text.includes("disabled") || text.includes("read-only")) return "workflow_action_blocked";
+  return "workflow_execution_error";
 }
 
 function comparableFields(element) {
@@ -1723,7 +1737,6 @@ function workflowObservationFingerprint(page) {
 const ACTIVE_PROBLEMS_NEXT_LABEL = "active problems next page";
 const ACTIVE_PROBLEMS_PREVIOUS_LABEL = "active problems previous page";
 const OPERATIVE_FORMS_ACCESSIBLE_NAMES = new Set([
-  "operative forms has data loading",
   "operative forms has data",
   "operative forms selected has data"
 ]);
@@ -1753,6 +1766,14 @@ function exactOperativeFormsControls(snapshot) {
     return element?.visible !== false && element?.enabled !== false && !element?.disabled &&
       accessibleValues.some(value => OPERATIVE_FORMS_ACCESSIBLE_NAMES.has(value));
   });
+}
+
+function anaesthesiaClearanceObserved(snapshot) {
+  const values = [
+    ...(snapshot?.elements || []).flatMap(element => [element?.label, element?.ariaLabel, element?.name]),
+    ...(snapshot?.formValues || []).flatMap(field => [field?.label, field?.ariaLabel, field?.name])
+  ].map(activeProblemsNormalized);
+  return values.includes("asa classification") || values.includes("q100a");
 }
 
 function activeProblemsHeadingObserved(snapshot) {
@@ -1983,6 +2004,12 @@ function workflowPostconditionMessage(reasonCode) {
     trakcare_active_problems_not_opened: "Workflow paused: selecting EPR did not open Active Problems.",
     trakcare_operative_forms_not_observed: "Workflow paused: Operative Forms was not uniquely observed after Operations expanded.",
     trakcare_operative_forms_submenu_load_timeout: "Workflow paused: Operations expanded, but Operative Forms did not finish loading within 10 seconds.",
+    trakcare_anaesthesia_clearance_not_observed: "Workflow paused: the selected Anaesthesia Clearance page was not observed.",
+    trakcare_asa_not_found_after_clearance_review: "Workflow paused: ASA Classification was not found after reviewing Anaesthesia Clearance.",
+    workflow_action_stale_context: "Workflow paused: the page changed while the action was being applied.",
+    workflow_action_stale_target: "Workflow paused: the action target changed before it could be applied.",
+    workflow_action_frame_inaccessible: "Workflow paused: the planned frame was no longer accessible.",
+    workflow_action_blocked: "Workflow paused: the action target was blocked or disabled.",
     trakcare_active_problems_not_observed: "Workflow paused: Active Problems could not be observed in the planned frame.",
     trakcare_active_problems_paginator_unscoped: "Workflow paused: Active Problems pagination could not be uniquely scoped to the planned frame.",
     trakcare_active_problems_page_unchanged: "Workflow paused: Active Problems did not advance to a different page.",
@@ -2016,6 +2043,7 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "trakcare_active_problems_not_opened",
     "trakcare_operative_forms_not_observed",
     "trakcare_operative_forms_submenu_load_timeout",
+    "trakcare_anaesthesia_clearance_not_observed",
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
@@ -2080,9 +2108,12 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
     const expectedTitle = {
       patient_list: "patient list",
       active_problems: "active problems",
-      operative_forms: "operative forms"
+      operative_forms: "operative forms",
+      anaesthesia_clearance: "anaesthesia clearance"
     }[postcondition.contractId];
-    const matched = expectedTitle && [
+    const matched = postcondition.contractId === "anaesthesia_clearance"
+      ? anaesthesiaClearanceObserved(snapshot)
+      : expectedTitle && [
       snapshot?.title,
       snapshot?.text,
       ...(snapshot?.chunks || []).map(chunk => chunk?.text)
@@ -2161,9 +2192,11 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
       snapshot?.text,
       ...(snapshot?.chunks || []).map(chunk => chunk?.text)
     ].filter(Boolean).join(" ").toLowerCase();
-    const matched = (postcondition.titleTerms || []).some(group =>
-      Array.isArray(group) && group.length &&
-      group.every(term => observedText.includes(String(term || "").toLowerCase())));
+    const matched = ((postcondition.contractIds || []).includes("anaesthesia_clearance") &&
+      anaesthesiaClearanceObserved(snapshot)) ||
+      (postcondition.titleTerms || []).some(group =>
+        Array.isArray(group) && group.length &&
+        group.every(term => observedText.includes(String(term || "").toLowerCase())));
     return matched
       ? { ok: true, reasonCode: "" }
       : {
@@ -2428,7 +2461,11 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
       readPageForRetry: readWorkflowSnapshot,
       shouldStop: () => workflowStopRequested
     });
-    if (execution.result?.error) throw new Error(execution.result.error);
+    if (execution.result?.error) {
+      const actionError = new Error(execution.result.error);
+      actionError.code = workflowActionErrorReasonCode(actionError);
+      throw actionError;
+    }
     if (execution.stopped || execution.result?.stopped) {
       if (opensViewer && workflowViewerLease) await releaseWorkflowViewerLease();
       postJson(`${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/diagnostics/events`, {
@@ -2538,6 +2575,7 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
       recordOrdinal: record.queueIndex,
       retryCount: Math.max(0, Number(execution?.attempts || 0) - 1),
       planningMode,
+      reasonCode: workflowStopRequested ? "workflow_stopped" : workflowActionErrorReasonCode(error),
       discoveredFrameCount: snapshot?.discoveredFrameCount || snapshot?.frames?.length,
       accessibleFrameCount: snapshot?.accessibleFrames?.length,
       observedElementCount: snapshot?.elements?.length,
@@ -2634,6 +2672,7 @@ async function runWorkflowLoop() {
     "trakcare_active_problems_not_opened",
     "trakcare_operative_forms_not_observed",
     "trakcare_operative_forms_submenu_load_timeout",
+    "trakcare_anaesthesia_clearance_not_observed",
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
@@ -2769,7 +2808,10 @@ async function runWorkflowLoop() {
       if (noProgress >= 3) {
         const noProgressOutcome = {
           status: "failed",
-          reasonCode: "workflow_no_safe_progress",
+          reasonCode: step.goal === "comorbidities.anaesthesia_comments" &&
+            step.pageState?.id === "anaesthesia_clearance"
+            ? "trakcare_asa_not_found_after_clearance_review"
+            : "workflow_no_safe_progress",
           method: "observation",
           snapshot: observed.snapshot
         };
@@ -2790,7 +2832,7 @@ async function runWorkflowLoop() {
     } else {
       const errorOutcome = {
         status: "failed",
-        reasonCode: "workflow_execution_error",
+        reasonCode: workflowActionErrorReasonCode(error),
         method: "observation"
       };
       const errorStep = lastStep || {

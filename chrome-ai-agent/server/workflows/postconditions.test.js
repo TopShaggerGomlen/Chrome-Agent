@@ -147,3 +147,23 @@ test("an unrelated Anaesthesia Comments click is not mislabeled as Operations ex
     workflowObservationFingerprint(currentOperationPage)
   );
 });
+
+
+test("Anaesthesia Clearance row clicks require the clearance contract", () => {
+  const postcondition = planWorkflowPostcondition({
+    type: "click", selector: "#clearance-row-3", frameId: 0,
+    description: "Open the selected form"
+  }, {
+    ...page,
+    elements: [{ selector: "#clearance-row-3", frameId: 0, ariaLabel: "Anaesthesia Clearance Row 3" }]
+  }, {
+    id: "comorbidities.anaesthesia_comments",
+    exploration: { operativeForms: { operationsExpanded: true } }
+  });
+  assert.deepEqual(postcondition, {
+    kind: "page_matches_any_contract",
+    contractIds: ["anaesthesia_clearance"],
+    titleTerms: [["Anaesthesia Clearance"]],
+    failureReasonCode: "trakcare_anaesthesia_clearance_not_observed"
+  });
+});

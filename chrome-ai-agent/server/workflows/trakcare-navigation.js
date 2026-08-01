@@ -31,11 +31,25 @@ function controlPageText(page) {
       element?.valueText,
       element?.name,
     ]),
+    ...(page?.formValues || []).flatMap(field => [field?.label, field?.ariaLabel, field?.name]),
   ].filter(Boolean).join(" ");
+}
+
+function contractMatchesControlSignature(contract, value) {
+  const text = normalized(value);
+  const required = contract?.controlIncludesAll || [];
+  return required.length > 0 && required.every(term => text.includes(normalized(term)));
 }
 
 export function classifyTrakCarePage(page) {
   const entries = Object.entries(TRAKCARE_CONTRACT_SET.pages);
+  const controls = controlPageText(page);
+  const signatureMatches = entries.filter(([, contract]) =>
+    contractMatchesControlSignature(contract, controls)
+  );
+  if (signatureMatches.length) {
+    return { id: signatureMatches[0][0], confidence: 1, matchedBy: "control_signature" };
+  }
   const titleMatches = entries
     .filter(([, contract]) => contractMatchesText(contract, page?.title))
     .sort((left, right) =>
@@ -53,7 +67,6 @@ export function classifyTrakCarePage(page) {
     return { id: structuralMatches[0][0], confidence: 0.75, matchedBy: "structure" };
   }
 
-  const controls = controlPageText(page);
   const controlMatches = entries
     .filter(([, contract]) => contractMatchesText(contract, controls))
     .sort((left, right) =>
@@ -225,11 +238,11 @@ function eprAction(element) {
 }
 
 const OPERATIONS_ACCESSIBLE_NAME = "operations has data. press enter to expand sub menus";
-const OPERATIVE_FORMS_ACCESSIBLE_NAMES = Object.freeze([
-  "operative forms has data loading",
+const OPERATIVE_FORMS_READY_ACCESSIBLE_NAMES = Object.freeze([
   "operative forms has data",
   "operative forms selected has data"
 ]);
+const OPERATIVE_FORMS_LOADING_ACCESSIBLE_NAME = "operative forms has data loading";
 
 function patientSummaryObserved(page) {
   return /\bpatient\s+summary\b/.test(normalized([page?.title, page?.text].join(" ")));
@@ -311,7 +324,7 @@ export function planTrakCareNavigation({ record, page } = {}) {
     const { goal, state } = operativeForms;
     const observedOperativeFormsControls = exactVisibleAccessibleControls(
       page?.elements,
-      OPERATIVE_FORMS_ACCESSIBLE_NAMES
+      OPERATIVE_FORMS_READY_ACCESSIBLE_NAMES
     );
     const operativeFormsInExpandedFrame = !state.operationsExpanded || (
       state.operationsFrameId !== null &&
@@ -321,6 +334,21 @@ export function planTrakCareNavigation({ record, page } = {}) {
       return operativeFormsAction(goal, observedOperativeFormsControls[0]);
     }
     if (state.operationsExpanded) {
+      const loadingControls = exactVisibleAccessibleControls(page?.elements, OPERATIVE_FORMS_LOADING_ACCESSIBLE_NAME);
+      const loadingInExpandedFrame = loadingControls.length === 1 && state.operationsFrameId !== null &&
+        Number(loadingControls[0]?.frameId || 0) === state.operationsFrameId;
+      if (loadingInExpandedFrame) {
+        return {
+          kind: "action",
+          planningMode: "deterministic",
+          goal: goal.id,
+          action: collectionAction("wait", loadingControls[0], "", "Wait for Operative Forms to finish loading."),
+          postcondition: { kind: "trakcare_operative_forms_control_observed", frameId: state.operationsFrameId },
+          reasonCode: "trakcare_operative_forms_loading",
+          completesGoal: false,
+          allowVisualFallback: false
+        };
+      }
       return blocked(goal.id, "trakcare_operative_forms_not_observed", false);
     }
 
@@ -350,6 +378,25 @@ export function planTrakCareNavigation({ record, page } = {}) {
       completesGoal: false,
       allowVisualFallback: false,
     };
+  }
+
+  if (pageStateId === "operative_forms" && operativeForms) {
+    const clearanceRows = (page?.elements || []).filter(element =>
+      element?.visible !== false && element?.enabled !== false && !element?.disabled &&
+      semanticControlValues(element).some(value => /^anaesthesia clearance row \d+$/.test(value))
+    );
+    if (clearanceRows.length === 1) {
+      return {
+        kind: "action",
+        planningMode: "deterministic",
+        goal: operativeForms.goal.id,
+        action: collectionAction("click", clearanceRows[0], "", "Open the observed Anaesthesia Clearance row."),
+        postcondition: { kind: "page_matches_contract", contractId: "anaesthesia_clearance", failureReasonCode: "trakcare_anaesthesia_clearance_not_observed" },
+        reasonCode: "trakcare_anaesthesia_clearance_row_observed",
+        completesGoal: false,
+        allowVisualFallback: false
+      };
+    }
   }
 
   if (pageStateId === "episode_list") {

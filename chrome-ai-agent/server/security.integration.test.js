@@ -249,8 +249,8 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
         queue: "SYN-1001,2026-01-10,deterministic-search"
       })
     }).then(response => response.json());
-    assert.equal(run.metadata.workflowEngine, "contract-v4");
-    assert.equal(run.records[0].goalState.version, 4);
+    assert.equal(run.metadata.workflowEngine, "contract-v6");
+    assert.equal(run.records[0].goalState.version, 6);
     assert.equal(run.records[0].goalState.currentGoalId, "patient_search.enter_urn");
 
     const patientSearchContext = value => ({

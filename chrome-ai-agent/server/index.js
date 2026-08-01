@@ -33,7 +33,10 @@ import {
   completeContractGoal,
   planWorkflowPostcondition,
   validateVisualWorkflowAction,
-  validateTrakCareTypingTarget
+  validateTrakCareTypingTarget,
+  extractAnaesthesiaAsaEvidence,
+  filterAnaesthesiaProviderFields,
+  isObservedAnaesthesiaClearanceRowAction
 } from "./workflows/index.js";
 import { WorkflowContextCache, workflowContextKey } from "./workflows/context-cache.js";
 import { assertPhaseFieldAllowed, assertSingleWorkflowAction } from "./workflows/workflow-protocol.js";
@@ -2103,7 +2106,7 @@ app.post("/workflow-runs", async (req, res) => {
         cloudConsentKey: consent.key,
         cloudConsentSaved: consent.saved,
         dataClassification: profile.dataClassification,
-        workflowEngine: "contract-v4",
+        workflowEngine: "contract-v6",
         ...workbookMeta
       }
     });
@@ -2295,6 +2298,56 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       cacheHit: resolvedContext.cacheHit,
       contextBytes: Buffer.byteLength(JSON.stringify(contextPayload), "utf8")
     });
+    const asaEvidence = activeGoal?.id === "comorbidities.anaesthesia_comments"
+      ? extractAnaesthesiaAsaEvidence(page, { pageStateId: pageState?.id })
+      : null;
+    if (asaEvidence) {
+      const fieldsUpdated = applyWorkflowFieldUpdates(record, [asaEvidence], activeGoal.fieldIds);
+      const completedFieldGoal = recordContractFieldEvidence(record, fieldsUpdated, {
+        pageStateId: pageState?.id
+      });
+      if (completedFieldGoal) activeGoal = currentContractGoal(record);
+      saveRecordAudit(record, "deterministic_asa_classification", { fields: fieldsUpdated });
+      const validation = assessUrolithiasisReview(record);
+      const saved = await workflowStore.save(run);
+      workflowDiagnostics.record(run.id, {
+        correlationId: requestCorrelationId,
+        eventType: "workflow_planning",
+        result: "succeeded",
+        phase: record.phase,
+        recordOrdinal: record.queueIndex,
+        planningMode: "deterministic",
+        reasonCode: "trakcare_asa_classification_observed",
+        observedElementCount: page.elements?.length,
+        observedFormValueCount: page.formValues?.length
+      });
+      res.json({
+        reply: "ASA Classification was read from the verified Anaesthesia Clearance page.",
+        done: false,
+        phase: record.phase,
+        action: null,
+        blockedActions: [],
+        fieldsUpdated,
+        warnings: [],
+        planningMode: "deterministic",
+        goal: activeGoal?.id || "",
+        pageState,
+        reasonCode: "trakcare_asa_classification_observed",
+        postcondition: null,
+        completesGoal: completedFieldGoal,
+        allowVisualFallback: false,
+        correlationId: requestCorrelationId,
+        contextCursor: resolvedContext.cursor,
+        regionHashCount: resolvedContext.regionHashCount,
+        cacheHit: resolvedContext.cacheHit,
+        visualFallbackUsed: false,
+        visualCaptureId: "",
+        visualTileCount: 0,
+        validation,
+        run: workflowRunPayload(saved)
+      });
+      return;
+    }
     const deterministicDecision = adapter.deterministicNavigation(profile, record, page);
     if (reconcileContractGoalEvidence(record, {
       pageStateId: pageState?.id,
@@ -2473,9 +2526,12 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     const phaseFieldIds = adapter.phaseFieldIds(profile, record.phase, Object.keys(UROLITHIASIS_FIELD_SCHEMA));
     const goalFieldIds = activeGoal ? activeGoal.fieldIds : phaseFieldIds;
     const providerFields = visualContext ? [] : parsed.fields;
+    const confinedAnaesthesiaGoal = activeGoal?.id === "comorbidities.anaesthesia_comments";
     const allowedProviderFields = confinedActiveProblemsGoal
       ? filterActiveProblemsFieldUpdates(providerFields, { allowUnresolved: traversal?.kind === "finalize" })
-      : providerFields;
+      : confinedAnaesthesiaGoal
+        ? filterAnaesthesiaProviderFields(providerFields, { pageStateId: pageState?.id })
+        : providerFields;
     const prematureUnresolvedCount = Math.max(0, (providerFields || []).length - allowedProviderFields.length);
     const fieldsUpdated = applyWorkflowFieldUpdates(record, allowedProviderFields, goalFieldIds);
     if (traversalExtraction) recordActiveProblemsPageObserved(record, traversal.signature);
@@ -2506,8 +2562,16 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       goalId: activeGoal?.id,
       providerPlanned: true
     });
-    const adapterBlockedActions = actionValidation.validActions.filter(action => !adapter.actionAllowed(profile, action));
-    const adapterAllowedActions = actionValidation.validActions.filter(action => adapter.actionAllowed(profile, action));
+    const anaesthesiaListSelection = confinedAnaesthesiaGoal && pageState?.id === "operative_forms";
+    const anaesthesiaListActionAllowed = action => !anaesthesiaListSelection ||
+      ["scroll", "wait", "extract", "readFormValues"].includes(action?.type) ||
+      isObservedAnaesthesiaClearanceRowAction(action, page);
+    const adapterBlockedActions = actionValidation.validActions.filter(action =>
+      !adapter.actionAllowed(profile, action) || !anaesthesiaListActionAllowed(action)
+    );
+    const adapterAllowedActions = actionValidation.validActions.filter(action =>
+      adapter.actionAllowed(profile, action) && anaesthesiaListActionAllowed(action)
+    );
     const selectedAction = adapterAllowedActions[0] || null;
     const plannedPostcondition = selectedAction
       ? (explorationStep?.postcondition || planWorkflowPostcondition(selectedAction, page, activeGoal))
@@ -2550,7 +2614,9 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         ...(ignoredPhaseTransition ? ["The provider-suggested phase was ignored; the persisted contract goal controls phase progression."] : []),
         ...(parsed.done ? ["Provider completion was ignored; terminal contract goals control workflow completion."] : []),
         ...(providerActionDiscarded ? ["A provider-proposed action was discarded during Active Problems traversal."] : []),
-        ...(prematureUnresolvedCount ? [`${prematureUnresolvedCount} unresolved field update(s) were deferred until Active Problems traversal completes.`] : []),
+        ...(prematureUnresolvedCount ? [confinedAnaesthesiaGoal
+          ? `${prematureUnresolvedCount} provider field update(s) were discarded because Anaesthesia evidence is accepted only from verified clearance controls.`
+          : `${prematureUnresolvedCount} unresolved field update(s) were deferred until Active Problems traversal completes.`] : []),
         ...(completedFieldGoal ? ["The completed goal's proposed action was discarded; the next goal will be planned from a fresh observation."] : []),
         ...(providerResult.warnings || []),
         ...((actionValidation.blockedActions.length + adapterBlockedActions.length) ? [`${actionValidation.blockedActions.length + adapterBlockedActions.length} action(s) were blocked.`] : [])

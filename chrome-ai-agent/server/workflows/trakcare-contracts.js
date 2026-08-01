@@ -46,6 +46,7 @@ export const TRAKCARE_CONTRACT_SET = Object.freeze({
     }),
     anaesthesia_clearance: Object.freeze({
       titleIncludes: Object.freeze(["Anaesthesia Clearance"]),
+      controlIncludesAll: Object.freeze(["ASA Classification"]),
     }),
     medications_administration: Object.freeze({
       titleIncludes: Object.freeze(["Medications Administration"]),
