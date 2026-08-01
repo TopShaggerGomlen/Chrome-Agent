@@ -321,10 +321,10 @@ test("TrakCare page classification uses titles and structural evidence without g
   assert.deepEqual(
     trakCare.classifyTrakCarePage({
       title: "TrakCare",
-      chunks: [{ text: "Operative Forms All Episodes" }],
+      chunks: [{ text: "Laboratory Results All Episodes" }],
       elements: [{ selector: "#generated-9842", text: "Anaesthesia Clearance", tag: "a" }],
     }),
-    { id: "operative_forms", confidence: 1, matchedBy: "structure" },
+    { id: "laboratory_results", confidence: 0.75, matchedBy: "structure" },
   );
   assert.equal(
     trakCare.classifyTrakCarePage({
@@ -381,10 +381,27 @@ test("scoped page matches fail closed when multiple chunks identify target pages
 test("menu-only target text does not classify Active Problems or Operative Forms", () => {
   assert.equal(trakCare.classifyTrakCarePage({
     title: "TrakCare",
-    chunks: [],
+    chunks: [{
+      heading: "Patient Summary",
+      text: "Operations Has Data. Operative Forms Has Data"
+    }],
     elements: [
       { ariaLabel: "Active Problems", visible: true },
       { ariaLabel: "Operative Forms Has Data", visible: true }
     ]
   }), null);
+});
+
+test("Current Operation identity is not overridden by an Operative Forms menu mention", () => {
+  assert.deepEqual(
+    trakCare.classifyTrakCarePage({
+      title: "Current Operation: synthetic",
+      chunks: [{
+        heading: "Current Operation: synthetic",
+        text: "Operations Has Data. Operative Forms Has Data"
+      }],
+      elements: []
+    }),
+    { id: "current_operation", confidence: 1, matchedBy: "title" }
+  );
 });

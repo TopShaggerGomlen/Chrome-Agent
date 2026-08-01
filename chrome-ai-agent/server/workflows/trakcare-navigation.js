@@ -23,26 +23,25 @@ function structuralPageText(page) {
   ].filter(Boolean).join(" ");
 }
 
-const SCOPED_CHUNK_CONTRACT_IDS = Object.freeze([
+// These destinations are exposed inside chart menus. Their labels can appear
+// in visible body text while the destination is still closed, so only a
+// destination heading may establish their page identity.
+const HEADING_IDENTITY_CONTRACT_IDS = Object.freeze([
   "active_problems",
   "operative_forms",
 ]);
-const SCOPED_CHUNK_CONFIDENCE = 1;
-
-function chunkPageText(chunk) {
-  return [chunk?.heading, chunk?.text].filter(Boolean).join(" ");
-}
+const HEADING_IDENTITY_CONFIDENCE = 1;
 
 function scopedChunkMatches(entries, page) {
   const scopedContracts = new Map(entries.filter(([id]) =>
-    SCOPED_CHUNK_CONTRACT_IDS.includes(id)
+    HEADING_IDENTITY_CONTRACT_IDS.includes(id)
   ));
   const matches = [];
   for (const [chunkIndex, chunk] of (page?.chunks || []).entries()) {
-    const text = chunkPageText(chunk);
-    if (!text) continue;
+    const heading = chunk?.heading;
+    if (!heading) continue;
     for (const [id, contract] of scopedContracts) {
-      if (contractMatchesText(contract, text)) {
+      if (contractMatchesText(contract, heading)) {
         matches.push({ id, chunkIndex });
       }
     }
@@ -84,7 +83,7 @@ export function classifyTrakCarePage(page) {
     if (scopedMatches.length !== 1) return null;
     return {
       id: scopedMatches[0].id,
-      confidence: SCOPED_CHUNK_CONFIDENCE,
+      confidence: HEADING_IDENTITY_CONFIDENCE,
       matchedBy: "structure",
     };
   }
@@ -99,7 +98,9 @@ export function classifyTrakCarePage(page) {
 
   const structure = structuralPageText(page);
   const structuralMatches = entries
-    .filter(([, contract]) => contractMatchesText(contract, structure))
+    .filter(([id, contract]) =>
+      !HEADING_IDENTITY_CONTRACT_IDS.includes(id) && contractMatchesText(contract, structure)
+    )
     .sort((left, right) =>
       JSON.stringify(right[1]).length - JSON.stringify(left[1]).length);
   if (structuralMatches.length) {
@@ -108,7 +109,7 @@ export function classifyTrakCarePage(page) {
 
   const controlMatches = entries
     .filter(([id, contract]) =>
-      !SCOPED_CHUNK_CONTRACT_IDS.includes(id) && contractMatchesText(contract, controls)
+      !HEADING_IDENTITY_CONTRACT_IDS.includes(id) && contractMatchesText(contract, controls)
     )
     .sort((left, right) =>
       JSON.stringify(right[1]).length - JSON.stringify(left[1]).length);

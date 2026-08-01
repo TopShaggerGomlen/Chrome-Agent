@@ -483,6 +483,41 @@ test("Anaesthesia Comments continues to visible Operative Forms after Operations
   assert.equal(decision.reasonCode, "trakcare_operative_forms_observed");
 });
 
+test("Anaesthesia Comments keeps Current Operation identity when its menu body mentions Operative Forms", () => {
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 0
+  };
+  const decision = navigation.planTrakCareNavigation({
+    record,
+    page: {
+      title: "Current Operation: synthetic",
+      text: "Patient Summary",
+      chunks: [{
+        frameId: 0,
+        chunkId: "operations-menu",
+        heading: "Operations",
+        text: "Operations Has Data. Operative Forms Has Data"
+      }],
+      elements: [
+        patientSummaryControl(
+          OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
+          "#tc_Chart-menu-16-item-5"
+        )
+      ],
+      formValues: []
+    }
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.action.type, "click");
+  assert.equal(decision.action.selector, "#tc_Chart-menu-16-item-5");
+  assert.equal(decision.reasonCode, "trakcare_operative_forms_observed");
+  assert.notEqual(decision.reasonCode, "trakcare_anaesthesia_clearance_row_not_resolved");
+  assert.equal(decision.postcondition.contractId, "operative_forms");
+});
+
 test("Anaesthesia Comments continues to visible Operative Forms after Operations opens All Episode", () => {
   const record = anaesthesiaCommentsRecord();
   workflows.currentContractGoal(record).exploration.operativeForms = {
@@ -797,6 +832,25 @@ test("a unique Anaesthesia Clearance row requires the clearance page", () => {
     kind: "page_matches_contract", contractId: "anaesthesia_clearance",
     failureReasonCode: "trakcare_anaesthesia_clearance_not_observed"
   });
+});
+
+test("Operative Forms [All] remains a true clearance-row destination", () => {
+  const decision = navigation.planTrakCareNavigation({
+    record: anaesthesiaCommentsRecord(),
+    page: {
+      title: "Operative Forms [All]",
+      text: "Operative Forms [All]",
+      chunks: [],
+      formValues: [],
+      elements: [patientSummaryControl("Anaesthesia Clearance Row 3", "#clearance-row-all-3")]
+    }
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.action.type, "click");
+  assert.equal(decision.action.selector, "#clearance-row-all-3");
+  assert.equal(decision.reasonCode, "trakcare_anaesthesia_clearance_row_observed");
+  assert.equal(decision.postcondition.contractId, "anaesthesia_clearance");
 });
 
 test("Anaesthesia Comments blocks when the required Operations or Operative Forms control is missing", () => {
