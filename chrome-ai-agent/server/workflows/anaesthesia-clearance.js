@@ -55,3 +55,88 @@ export function isObservedAnaesthesiaClearanceRowAction(action, page) {
     .map(value => normalized(value).toLowerCase())
     .some(value => /^anaesthesia clearance row \d+$/.test(value));
 }
+
+function parseCalendarDate(value) {
+  const text = normalized(value);
+  const isoMatch = text.match(/\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
+  const dmyMatch = text.match(/\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/);
+  const year = isoMatch ? Number(isoMatch[1]) : dmyMatch ? Number(dmyMatch[3]) : NaN;
+  const month = isoMatch ? Number(isoMatch[2]) : dmyMatch ? Number(dmyMatch[2]) : NaN;
+  const day = isoMatch ? Number(isoMatch[3]) : dmyMatch ? Number(dmyMatch[1]) : NaN;
+  if (![year, month, day].every(Number.isInteger) || year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return "";
+  }
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return "";
+  }
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function clearanceRowIdentity(element) {
+  return JSON.stringify({
+    frameId: Number(element?.frameId || 0),
+    selector: String(element?.selector || ""),
+    shadowPath: Array.isArray(element?.shadowPath) ? element.shadowPath : []
+  });
+}
+
+function clearanceRowCandidates(page) {
+  const seen = new Set();
+  return (page?.elements || []).flatMap(element => {
+    if (element?.visible === false || element?.enabled === false || element?.disabled) return [];
+    const semantic = [element?.ariaLabel, element?.label, element?.text, element?.valueText, element?.name]
+      .map(normalized);
+    const match = semantic.map(value => value.match(/^anaesthesia clearance row (\d+)$/i)).find(Boolean);
+    if (!match || !String(element?.selector || "")) return [];
+    const identity = clearanceRowIdentity(element);
+    if (seen.has(identity)) return [];
+    seen.add(identity);
+    const rowNumber = Number(match[1]);
+    return Number.isSafeInteger(rowNumber)
+      ? [{
+        element,
+        rowNumber,
+        createDate: parseCalendarDate(element?.rowCreateDate || element?.createDate)
+      }]
+      : [];
+  });
+}
+
+export function selectAnaesthesiaClearanceRow(page, { surgeryDate } = {}) {
+  const candidates = clearanceRowCandidates(page);
+  const blocked = {
+    status: "blocked",
+    reasonCode: "trakcare_anaesthesia_clearance_row_not_resolved"
+  };
+  if (!candidates.length) return blocked;
+
+  // Preserve the established direct-click behavior when the page exposes one
+  // clearance and supplies no date metadata to compare.
+  if (candidates.length === 1 && !candidates[0].createDate) {
+    return {
+      status: "selected",
+      element: candidates[0].element,
+      rowNumber: candidates[0].rowNumber,
+      createDate: ""
+    };
+  }
+
+  const surgery = parseCalendarDate(surgeryDate);
+  const eligible = surgery
+    ? candidates.filter(candidate => candidate.createDate && candidate.createDate <= surgery)
+    : [];
+  if (!eligible.length) return blocked;
+
+  const latestDate = eligible.reduce((latest, candidate) =>
+    candidate.createDate > latest ? candidate.createDate : latest, "");
+  const latest = eligible.filter(candidate => candidate.createDate === latestDate);
+  if (latest.length !== 1) return blocked;
+
+  return {
+    status: "selected",
+    element: latest[0].element,
+    rowNumber: latest[0].rowNumber,
+    createDate: latest[0].createDate
+  };
+}

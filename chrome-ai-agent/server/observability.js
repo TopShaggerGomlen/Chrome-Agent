@@ -47,6 +47,7 @@ const ALLOWED_REASON_CODES = new Set([
   "trakcare_operative_forms_loading",
   "trakcare_anaesthesia_clearance_row_observed",
   "trakcare_anaesthesia_clearance_not_observed",
+  "trakcare_anaesthesia_clearance_row_not_resolved",
   "trakcare_asa_classification_observed",
   "trakcare_asa_not_found_after_clearance_review",
   "workflow_action_stale_context",

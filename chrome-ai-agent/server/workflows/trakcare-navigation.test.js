@@ -471,6 +471,60 @@ test("Anaesthesia Comments waits for loading Operative Forms instead of clicking
   assert.deepEqual(decision.postcondition, { kind: "trakcare_operative_forms_control_observed", frameId: 0 });
 });
 
+test("multiple Anaesthesia Clearance rows select the latest row on or before surgery", () => {
+  const decision = navigation.planTrakCareNavigation({
+    record: {
+      ...anaesthesiaCommentsRecord(),
+      surgeryDate: "2026-01-10"
+    },
+    page: {
+      title: "Operative Forms", text: "Operative Forms", chunks: [], formValues: [],
+      elements: [
+        patientSummaryControl("Anaesthesia Clearance Row 8", "#clearance-row-8", { rowCreateDate: "2026-01-05" }),
+        patientSummaryControl("Anaesthesia Clearance Row 14", "#clearance-row-14", { rowCreateDate: "09/01/2026" }),
+        patientSummaryControl("Anaesthesia Clearance Row 18", "#clearance-row-18", { rowCreateDate: "2026-01-12" })
+      ]
+    }
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.action.selector, "#clearance-row-14");
+  assert.match(decision.action.description, /2026-01-09/);
+  assert.equal(decision.reasonCode, "trakcare_anaesthesia_clearance_row_observed");
+  assert.equal(decision.allowVisualFallback, false);
+});
+
+test("multiple undated or tied Anaesthesia Clearance rows block without provider fallback", () => {
+  const record = { ...anaesthesiaCommentsRecord(), surgeryDate: "2026-01-10" };
+  const undated = navigation.planTrakCareNavigation({
+    record,
+    page: {
+      title: "Operative Forms", text: "Operative Forms", chunks: [], formValues: [],
+      elements: [
+        patientSummaryControl("Anaesthesia Clearance Row 8", "#clearance-row-8"),
+        patientSummaryControl("Anaesthesia Clearance Row 14", "#clearance-row-14")
+      ]
+    }
+  });
+  assert.equal(undated.kind, "blocked");
+  assert.equal(undated.reasonCode, "trakcare_anaesthesia_clearance_row_not_resolved");
+  assert.equal(undated.allowVisualFallback, false);
+  assert.equal(undated.action, null);
+
+  const tied = navigation.planTrakCareNavigation({
+    record,
+    page: {
+      title: "Operative Forms", text: "Operative Forms", chunks: [], formValues: [],
+      elements: [
+        patientSummaryControl("Anaesthesia Clearance Row 8", "#clearance-row-8", { rowCreateDate: "2026-01-09" }),
+        patientSummaryControl("Anaesthesia Clearance Row 14", "#clearance-row-14", { rowCreateDate: "2026-01-09" })
+      ]
+    }
+  });
+  assert.equal(tied.kind, "blocked");
+  assert.equal(tied.reasonCode, "trakcare_anaesthesia_clearance_row_not_resolved");
+});
+
 test("a unique Anaesthesia Clearance row requires the clearance page", () => {
   const decision = navigation.planTrakCareNavigation({
     record: anaesthesiaCommentsRecord(),

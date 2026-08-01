@@ -1,5 +1,6 @@
 import { TRAKCARE_CONTRACT_SET } from "./trakcare-contracts.js";
 import { currentContractGoal } from "./goal-engine.js";
+import { selectAnaesthesiaClearanceRow } from "./anaesthesia-clearance.js";
 
 function normalized(value) {
   return String(value || "").replace(/\s+/g, " ").trim().toLowerCase();
@@ -381,22 +382,28 @@ export function planTrakCareNavigation({ record, page } = {}) {
   }
 
   if (pageStateId === "operative_forms" && operativeForms) {
-    const clearanceRows = (page?.elements || []).filter(element =>
-      element?.visible !== false && element?.enabled !== false && !element?.disabled &&
-      semanticControlValues(element).some(value => /^anaesthesia clearance row \d+$/.test(value))
-    );
-    if (clearanceRows.length === 1) {
-      return {
-        kind: "action",
-        planningMode: "deterministic",
-        goal: operativeForms.goal.id,
-        action: collectionAction("click", clearanceRows[0], "", "Open the observed Anaesthesia Clearance row."),
-        postcondition: { kind: "page_matches_contract", contractId: "anaesthesia_clearance", failureReasonCode: "trakcare_anaesthesia_clearance_not_observed" },
-        reasonCode: "trakcare_anaesthesia_clearance_row_observed",
-        completesGoal: false,
-        allowVisualFallback: false
-      };
+    const selection = selectAnaesthesiaClearanceRow(page, {
+      surgeryDate: record?.surgeryDate
+    });
+    if (selection.status !== "selected") {
+      return blocked(operativeForms.goal.id, selection.reasonCode, false);
     }
+    const dateDescription = selection.createDate ? ` created ${selection.createDate}` : "";
+    return {
+      kind: "action",
+      planningMode: "deterministic",
+      goal: operativeForms.goal.id,
+      action: collectionAction(
+        "click",
+        selection.element,
+        "",
+        `Open the closest observed Anaesthesia Clearance row${dateDescription}.`
+      ),
+      postcondition: { kind: "page_matches_contract", contractId: "anaesthesia_clearance", failureReasonCode: "trakcare_anaesthesia_clearance_not_observed" },
+      reasonCode: "trakcare_anaesthesia_clearance_row_observed",
+      completesGoal: false,
+      allowVisualFallback: false
+    };
   }
 
   if (pageStateId === "episode_list") {

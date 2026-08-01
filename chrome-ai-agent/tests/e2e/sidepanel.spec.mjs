@@ -80,7 +80,7 @@ test("one explicit approval runs a true multi-action batch", async ({ extensionC
   await expect(panel.locator("#agentStateTitle")).toHaveText("Completed");
 });
 
-test("a contract-v6 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
+test("a contract-v7 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "restore-stopped" });
   const panel = await openSidePanelPage(extensionContext);
   await expect(panel.locator("#workflowStatus")).toContainText("Restored local workflow run run-redacted-001");
@@ -536,6 +536,28 @@ for (const { scenario, variant, diagnostic, nextClicks } of [
     expect((await readTestBackendState()).workflowGoalOutcomeCalls).toBe(1);
   });
 }
+
+
+test("Workflow Mode accepts deterministic field-only progress", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const results = await panel.evaluate(() => ({
+    asaObservation: window.deterministicStepNeedsPause({
+      planningMode: "deterministic",
+      action: null,
+      fieldsUpdated: ["Y"],
+      allowVisualFallback: false
+    }),
+    blockedObservation: window.deterministicStepNeedsPause({
+      planningMode: "deterministic",
+      action: null,
+      fieldsUpdated: [],
+      allowVisualFallback: false
+    })
+  }));
+
+  expect(results.asaObservation).toBe(false);
+  expect(results.blockedObservation).toBe(true);
+});
 
 test("Workflow Mode verifies URN postconditions within the planned shadow root", async ({ extensionContext }) => {
   const panel = await openSidePanelPage(extensionContext);

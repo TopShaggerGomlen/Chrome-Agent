@@ -442,6 +442,8 @@ function normalizePageElement(element) {
     ariaLabel: safeText(source.ariaLabel, 300),
     valueText: safeText(source.valueText, 180),
     controlKind: safeText(source.controlKind, 40),
+    rowNumber: Number.isSafeInteger(source.rowNumber) ? source.rowNumber : null,
+    rowCreateDate: safeText(source.rowCreateDate, 10),
     disabled: Boolean(source.disabled),
     readOnly: Boolean(source.readOnly),
     sensitive: Boolean(source.sensitive)
@@ -2106,7 +2108,7 @@ app.post("/workflow-runs", async (req, res) => {
         cloudConsentKey: consent.key,
         cloudConsentSaved: consent.saved,
         dataClassification: profile.dataClassification,
-        workflowEngine: "contract-v6",
+        workflowEngine: "contract-v7",
         ...workbookMeta
       }
     });
@@ -2564,7 +2566,6 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     });
     const anaesthesiaListSelection = confinedAnaesthesiaGoal && pageState?.id === "operative_forms";
     const anaesthesiaListActionAllowed = action => !anaesthesiaListSelection ||
-      ["scroll", "wait", "extract", "readFormValues"].includes(action?.type) ||
       isObservedAnaesthesiaClearanceRowAction(action, page);
     const adapterBlockedActions = actionValidation.validActions.filter(action =>
       !adapter.actionAllowed(profile, action) || !anaesthesiaListActionAllowed(action)

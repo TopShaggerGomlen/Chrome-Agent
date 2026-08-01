@@ -4,7 +4,8 @@ import { classifyTrakCarePage } from "./trakcare-navigation.js";
 import {
   extractAnaesthesiaAsaEvidence,
   filterAnaesthesiaProviderFields,
-  isObservedAnaesthesiaClearanceRowAction
+  isObservedAnaesthesiaClearanceRowAction,
+  selectAnaesthesiaClearanceRow
 } from "./anaesthesia-clearance.js";
 
 function clearancePage(value = "ASA III (Systemic illness not incapacitating)") {
@@ -60,4 +61,68 @@ test("clearance list actions are constrained to an observed clearance row", () =
   };
   assert.equal(isObservedAnaesthesiaClearanceRowAction({ type: "click", selector: "#row-3", frameId: 2 }, page), true);
   assert.equal(isObservedAnaesthesiaClearanceRowAction({ type: "click", selector: "#other", frameId: 2 }, page), false);
+});
+
+function clearanceRow(rowNumber, selector, rowCreateDate, extra = {}) {
+  return {
+    selector,
+    frameId: 0,
+    ariaLabel: `Anaesthesia Clearance Row ${rowNumber}`,
+    visible: true,
+    enabled: true,
+    disabled: false,
+    ...(rowCreateDate ? { rowCreateDate } : {}),
+    ...extra
+  };
+}
+
+test("clearance row selection chooses the latest dated row on or before surgery", () => {
+  const selection = selectAnaesthesiaClearanceRow({
+    elements: [
+      clearanceRow(8, "#row-8", "2026-01-05"),
+      clearanceRow(14, "#row-14", "2026-01-09"),
+      clearanceRow(18, "#row-18", "2026-01-12")
+    ]
+  }, { surgeryDate: "2026-01-10" });
+
+  assert.equal(selection.status, "selected");
+  assert.equal(selection.element.selector, "#row-14");
+  assert.equal(selection.rowNumber, 14);
+  assert.equal(selection.createDate, "2026-01-09");
+});
+
+test("clearance row selection blocks when no dated row is eligible", () => {
+  const selection = selectAnaesthesiaClearanceRow({
+    elements: [clearanceRow(18, "#future", "2026-01-12")]
+  }, { surgeryDate: "2026-01-10" });
+  assert.deepEqual(selection, {
+    status: "blocked",
+    reasonCode: "trakcare_anaesthesia_clearance_row_not_resolved"
+  });
+});
+
+test("clearance row selection blocks ties and undated ambiguity", () => {
+  const tied = selectAnaesthesiaClearanceRow({
+    elements: [
+      clearanceRow(8, "#row-8", "2026-01-09"),
+      clearanceRow(14, "#row-14", "09/01/2026")
+    ]
+  }, { surgeryDate: "2026-01-10" });
+  assert.equal(tied.status, "blocked");
+  assert.equal(tied.reasonCode, "trakcare_anaesthesia_clearance_row_not_resolved");
+
+  const ambiguous = selectAnaesthesiaClearanceRow({
+    elements: [clearanceRow(8, "#row-8"), clearanceRow(14, "#row-14")]
+  }, { surgeryDate: "2026-01-10" });
+  assert.equal(ambiguous.status, "blocked");
+  assert.equal(ambiguous.reasonCode, "trakcare_anaesthesia_clearance_row_not_resolved");
+});
+
+test("a single undated clearance row retains the direct-click fallback", () => {
+  const selection = selectAnaesthesiaClearanceRow({
+    elements: [clearanceRow(3, "#row-3")]
+  }, { surgeryDate: "2026-01-10" });
+  assert.equal(selection.status, "selected");
+  assert.equal(selection.element.selector, "#row-3");
+  assert.equal(selection.createDate, "");
 });

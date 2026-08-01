@@ -106,6 +106,7 @@ const permissionOnboardingCloseBtn = document.getElementById("permissionOnboardi
 const permissionOnboardingAckBtn = document.getElementById("permissionOnboardingAckBtn");
 
 const API_BASE = "http://127.0.0.1:3000";
+const WORKFLOW_GOAL_CONTRACT_VERSION = 7;
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 512 * 1024;
 const MAX_ATTACHMENT_CHARS = 12000;
@@ -1972,6 +1973,13 @@ function workflowVisualFallbackStateKey(record, snapshot) {
   ].join("::");
 }
 
+function deterministicStepNeedsPause(step) {
+  return step?.planningMode === "deterministic" &&
+    !step.action &&
+    !step.fieldsUpdated?.length &&
+    step.allowVisualFallback === false;
+}
+
 function workflowStepNeedsVisualFallback(step, record, snapshot) {
   if (step?.allowVisualFallback === false) return false;
   if (step?.done || step?.action || (step?.fieldsUpdated || []).length) return false;
@@ -2005,6 +2013,7 @@ function workflowPostconditionMessage(reasonCode) {
     trakcare_operative_forms_not_observed: "Workflow paused: Operative Forms was not uniquely observed after Operations expanded.",
     trakcare_operative_forms_submenu_load_timeout: "Workflow paused: Operations expanded, but Operative Forms did not finish loading within 10 seconds.",
     trakcare_anaesthesia_clearance_not_observed: "Workflow paused: the selected Anaesthesia Clearance page was not observed.",
+    trakcare_anaesthesia_clearance_row_not_resolved: "Workflow paused: no unique Anaesthesia Clearance row on or before surgery could be selected safely.",
     trakcare_asa_not_found_after_clearance_review: "Workflow paused: ASA Classification was not found after reviewing Anaesthesia Clearance.",
     workflow_action_stale_context: "Workflow paused: the page changed while the action was being applied.",
     workflow_action_stale_target: "Workflow paused: the action target changed before it could be applied.",
@@ -2044,6 +2053,7 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "trakcare_operative_forms_not_observed",
     "trakcare_operative_forms_submenu_load_timeout",
     "trakcare_anaesthesia_clearance_not_observed",
+    "trakcare_anaesthesia_clearance_row_not_resolved",
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
@@ -2673,6 +2683,7 @@ async function runWorkflowLoop() {
     "trakcare_operative_forms_not_observed",
     "trakcare_operative_forms_submenu_load_timeout",
     "trakcare_anaesthesia_clearance_not_observed",
+    "trakcare_anaesthesia_clearance_row_not_resolved",
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
@@ -2709,7 +2720,7 @@ async function runWorkflowLoop() {
         return;
       }
       if (workflowStopRequested) break;
-      if (step.planningMode === "deterministic" && !step.action && step.allowVisualFallback === false) {
+      if (deterministicStepNeedsPause(step)) {
         const blockedOutcome = {
           status: "failed",
           reasonCode: step.reasonCode,
@@ -4028,7 +4039,7 @@ async function loadResumableWorkflowRun() {
     if (!candidate) return;
     workflowRun = await getJson(`${API_BASE}/workflow-runs/${encodeURIComponent(candidate.id)}`);
     if ((workflowRun.records || []).some(record =>
-      record?.goalState && Number(record.goalState.version) !== 4
+      record?.goalState && Number(record.goalState.version) !== WORKFLOW_GOAL_CONTRACT_VERSION
     )) {
       workflowRun = { ...workflowRun, status: "restart_required" };
     }

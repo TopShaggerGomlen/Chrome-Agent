@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export const CONTRACT_GOAL_VERSION = 6;
+export const CONTRACT_GOAL_VERSION = 7;
 
 const GOAL_INSTRUCTIONS = Object.freeze({
   "patient_search.return_to_search": "Use the top-left main menu and the semantic Care Provider Review control to return to Patient Episode Search. If the URL changes but the pane is stale, request a same-URL repaint.",
@@ -65,6 +65,7 @@ const FAILURE_MESSAGES = Object.freeze({
   trakcare_active_problems_not_opened: "Selecting EPR did not open Active Problems.",
   trakcare_operative_forms_submenu_load_timeout: "Operations expanded, but Operative Forms did not finish loading within 10 seconds.",
   trakcare_anaesthesia_clearance_not_observed: "The selected Anaesthesia Clearance page was not observed.",
+  trakcare_anaesthesia_clearance_row_not_resolved: "No unique Anaesthesia Clearance row on or before surgery could be selected safely.",
   trakcare_asa_not_found_after_clearance_review: "ASA Classification was not found after reviewing Anaesthesia Clearance.",
   workflow_restart_required: "The run uses an older navigation contract and must be restarted.",
   workflow_scroll_position_unchanged: "The selected scroll region did not move.",

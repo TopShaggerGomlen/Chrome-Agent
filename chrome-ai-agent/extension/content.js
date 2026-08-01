@@ -340,6 +340,56 @@ function getElementText(el, root = document) {
   return cleanText(el.innerText || el.textContent || el.getAttribute("aria-label") || el.getAttribute("title"));
 }
 
+function parseAnaesthesiaRowDate(value) {
+  const text = cleanText(value, 120);
+  const isoMatch = text.match(/\b(\d{4})[-/](\d{1,2})[-/](\d{1,2})\b/);
+  const dmyMatch = text.match(/\b(\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/);
+  const year = isoMatch ? Number(isoMatch[1]) : dmyMatch ? Number(dmyMatch[3]) : NaN;
+  const month = isoMatch ? Number(isoMatch[2]) : dmyMatch ? Number(dmyMatch[2]) : NaN;
+  const day = isoMatch ? Number(isoMatch[3]) : dmyMatch ? Number(dmyMatch[1]) : NaN;
+  if (![year, month, day].every(Number.isInteger) || year < 1900 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return "";
+  }
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
+    return "";
+  }
+  return `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+
+function anaesthesiaClearanceRowMetadata(el, root = document) {
+  const semantic = [
+    el?.getAttribute?.("aria-label"),
+    getAssociatedLabel(el, root),
+    getElementText(el, root),
+    buttonValueText(el),
+    el?.getAttribute?.("name")
+  ].map(value => cleanText(value, 180));
+  const match = semantic.map(value => value.match(/^Anaesthesia Clearance Row (\d+)$/i)).find(Boolean);
+  if (!match) return {};
+
+  const rowNumber = Number(match[1]);
+  const row = el.closest?.("tr,[role='row']");
+  if (!row) return { rowNumber };
+
+  const table = row.closest?.("table") || root;
+  const headers = Array.from(table?.querySelectorAll?.("th,[role='columnheader'],[id*='-column-']") || []);
+  const headerIndex = headers.findIndex(header =>
+    cleanText(header.innerText || header.textContent, 120).toLowerCase() === "create date"
+  );
+  const cells = Array.from(row.children || []);
+  let dateText = headerIndex >= 0 ? cells[headerIndex]?.innerText || cells[headerIndex]?.textContent : "";
+  if (!dateText) {
+    const dateCell = row.querySelector?.("[id*='CreateDate'],[id*='createdate']");
+    dateText = dateCell?.innerText || dateCell?.textContent || "";
+  }
+  const rowCreateDate = parseAnaesthesiaRowDate(dateText);
+  return {
+    rowNumber,
+    ...(rowCreateDate ? { rowCreateDate } : {})
+  };
+}
+
 function isSensitiveElement(el, root = document) {
   const inputType = (el.getAttribute("type") || "").toLowerCase();
 
@@ -615,6 +665,7 @@ function collectInteractiveElements(options = normalizeSnapshotOptions()) {
       if (!selector) continue;
 
       const type = (el.getAttribute("type") || "").toLowerCase();
+      const rowMetadata = anaesthesiaClearanceRowMetadata(el, root);
 
       elements.push({
         selector,
@@ -632,6 +683,7 @@ function collectInteractiveElements(options = normalizeSnapshotOptions()) {
         disabled: Boolean(el.disabled || el.getAttribute("aria-disabled") === "true"),
         readOnly: Boolean(el.readOnly || el.getAttribute("aria-readonly") === "true"),
         sensitive: isSensitiveElement(el, root),
+        ...rowMetadata,
         targetFingerprint: getTargetFingerprint(el, root, selector, shadowPath)
       });
     }
