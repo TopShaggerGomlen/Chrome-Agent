@@ -106,7 +106,7 @@ const permissionOnboardingCloseBtn = document.getElementById("permissionOnboardi
 const permissionOnboardingAckBtn = document.getElementById("permissionOnboardingAckBtn");
 
 const API_BASE = "http://127.0.0.1:3000";
-const WORKFLOW_GOAL_CONTRACT_VERSION = 7;
+const WORKFLOW_GOAL_CONTRACT_VERSION = 8;
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 512 * 1024;
 const MAX_ATTACHMENT_CHARS = 12000;
@@ -1777,6 +1777,20 @@ function anaesthesiaClearanceObserved(snapshot) {
   return values.includes("asa classification") || values.includes("q100a");
 }
 
+function workflowChartMenuControls(snapshot, accessibleName, { includeLoading = false } = {}) {
+  const expected = activeProblemsNormalized(accessibleName);
+  return (snapshot?.elements || []).filter(element => {
+    if (element?.visible === false || element?.enabled === false || element?.disabled) return false;
+    const values = activeProblemsSemanticValues(element);
+    if (!includeLoading && values.some(value => /\bloading\b/.test(value))) return false;
+    return values.some(value => value === expected ||
+      value.startsWith(`${expected} has data`) ||
+      value.startsWith(`${expected} selected`) ||
+      value.startsWith(`${expected} loading`) ||
+      value.startsWith(`${expected}.`));
+  });
+}
+
 function activeProblemsHeadingObserved(snapshot) {
   return /\bactive\s+problems\b/.test([
     snapshot?.title,
@@ -2012,6 +2026,13 @@ function workflowPostconditionMessage(reasonCode) {
     trakcare_active_problems_not_opened: "Workflow paused: selecting EPR did not open Active Problems.",
     trakcare_operative_forms_not_observed: "Workflow paused: Operative Forms was not uniquely observed after Operations expanded.",
     trakcare_operative_forms_submenu_load_timeout: "Workflow paused: Operations expanded, but Operative Forms did not finish loading within 10 seconds.",
+    trakcare_epr_back_unscoped: "Workflow paused: the EPR back control was not uniquely observable.",
+    trakcare_chart_menu_group_unscoped: "Workflow paused: the requested chart-menu group was not uniquely observable.",
+    trakcare_chart_menu_group_not_observed: "Workflow paused: the requested chart-menu group was not observable.",
+    trakcare_chart_menu_target_unscoped: "Workflow paused: the requested chart-menu item was not uniquely observable.",
+    trakcare_chart_menu_target_not_observed: "Workflow paused: the requested chart-menu item was not observable.",
+    trakcare_chart_menu_destination_not_observed: "Workflow paused: the requested chart-menu destination did not open.",
+    trakcare_chart_menu_load_timeout: "Workflow paused: the requested chart-menu submenu did not finish loading within 10 seconds.",
     trakcare_anaesthesia_clearance_not_observed: "Workflow paused: the selected Anaesthesia Clearance page was not observed.",
     trakcare_anaesthesia_clearance_row_not_resolved: "Workflow paused: no unique Anaesthesia Clearance row on or before surgery could be selected safely.",
     trakcare_asa_not_found_after_clearance_review: "Workflow paused: ASA Classification was not found after reviewing Anaesthesia Clearance.",
@@ -2030,7 +2051,8 @@ function workflowPostconditionMessage(reasonCode) {
     workflow_field_value_unchanged: "Workflow paused: typing did not apply a new value to the intended field.",
     workflow_destination_not_opened: "Workflow paused: the expected destination page did not open.",
     workflow_observation_unchanged: "Workflow paused: the action did not produce an observable page change.",
-    workflow_cdp_fallback_failed: "Workflow paused: both DOM execution and the guarded CDP fallback failed."
+    workflow_cdp_fallback_failed: "Workflow paused: both DOM execution and the guarded CDP fallback failed.",
+    workflow_goal_page_mismatch: "Workflow paused: the current page does not match the active workflow goal."
   };
   return messages[reasonCode] || `Workflow paused: ${reasonCode || "deterministic navigation could not progress"}.`;
 }
@@ -2052,6 +2074,13 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "trakcare_active_problems_not_opened",
     "trakcare_operative_forms_not_observed",
     "trakcare_operative_forms_submenu_load_timeout",
+    "trakcare_epr_back_unscoped",
+    "trakcare_chart_menu_group_unscoped",
+    "trakcare_chart_menu_group_not_observed",
+    "trakcare_chart_menu_target_unscoped",
+    "trakcare_chart_menu_target_not_observed",
+    "trakcare_chart_menu_load_timeout",
+    "workflow_goal_page_mismatch",
     "trakcare_anaesthesia_clearance_not_observed",
     "trakcare_anaesthesia_clearance_row_not_resolved",
     "trakcare_active_problems_not_observed",
@@ -2113,6 +2142,19 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
     return observed
       ? { ok: true, reasonCode: "" }
       : { ok: false, reasonCode: "trakcare_operative_forms_not_observed" };
+  }
+  if (postcondition.kind === "trakcare_chart_menu_group_observed") {
+    const groups = workflowChartMenuControls(snapshot, postcondition.group);
+    return groups.length === 1
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "trakcare_chart_menu_group_not_observed" };
+  }
+  if (postcondition.kind === "trakcare_chart_submenu_observed") {
+    const groups = workflowChartMenuControls(snapshot, postcondition.group);
+    const targets = workflowChartMenuControls(snapshot, postcondition.target);
+    return groups.length === 1 && targets.length === 1
+      ? { ok: true, reasonCode: "" }
+      : { ok: false, reasonCode: "trakcare_chart_menu_target_not_observed" };
   }
   if (postcondition.kind === "page_matches_contract") {
     const expectedTitle = {
@@ -2230,17 +2272,31 @@ function workflowPostActionDelayMs(postcondition) {
 }
 
 function workflowPostconditionAllowsCdpFallback(postcondition) {
-  return postcondition?.kind !== "trakcare_operative_forms_control_observed";
+  return ![
+    "trakcare_operative_forms_control_observed",
+    "trakcare_chart_menu_group_observed",
+    "trakcare_chart_submenu_observed"
+  ].includes(postcondition?.kind);
 }
 
 function workflowPostconditionTimeoutReason(postcondition, fallbackReasonCode) {
-  return postcondition?.kind === "trakcare_operative_forms_control_observed"
-    ? "trakcare_operative_forms_submenu_load_timeout"
+  return [
+    "trakcare_operative_forms_control_observed",
+    "trakcare_chart_menu_group_observed",
+    "trakcare_chart_submenu_observed"
+  ].includes(postcondition?.kind)
+    ? (postcondition?.kind === "trakcare_operative_forms_control_observed"
+      ? "trakcare_operative_forms_submenu_load_timeout"
+      : "trakcare_chart_menu_load_timeout")
     : fallbackReasonCode;
 }
 
 function workflowPostconditionRequiresFreshContext(postcondition) {
-  return postcondition?.kind === "trakcare_operative_forms_control_observed" ||
+  return [
+    "trakcare_operative_forms_control_observed",
+    "trakcare_chart_menu_group_observed",
+    "trakcare_chart_submenu_observed"
+  ].includes(postcondition?.kind) ||
     (postcondition?.kind === "page_matches_contract" &&
       postcondition?.contractId === "active_problems");
 }
@@ -2500,8 +2556,13 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
     const cdpEligible = postcondition && ["click", "type"].includes(bound.type) && planningMode !== "visual";
     const cdpFallbackEligible = cdpEligible &&
       workflowPostconditionAllowsCdpFallback(postcondition);
+    const deterministicMenuPostcondition = [
+      "trakcare_operative_forms_control_observed",
+      "trakcare_chart_menu_group_observed",
+      "trakcare_chart_submenu_observed"
+    ].includes(postcondition?.kind);
     const initialPostconditionTimeoutMs =
-      postcondition?.kind === "trakcare_operative_forms_control_observed"
+      deterministicMenuPostcondition
         ? 10000
         : cdpEligible && bound.type === "click"
           ? 2500
@@ -2682,6 +2743,13 @@ async function runWorkflowLoop() {
     "trakcare_active_problems_not_opened",
     "trakcare_operative_forms_not_observed",
     "trakcare_operative_forms_submenu_load_timeout",
+    "trakcare_epr_back_unscoped",
+    "trakcare_chart_menu_group_unscoped",
+    "trakcare_chart_menu_group_not_observed",
+    "trakcare_chart_menu_target_unscoped",
+    "trakcare_chart_menu_target_not_observed",
+    "trakcare_chart_menu_load_timeout",
+    "workflow_goal_page_mismatch",
     "trakcare_anaesthesia_clearance_not_observed",
     "trakcare_anaesthesia_clearance_row_not_resolved",
     "trakcare_active_problems_not_observed",

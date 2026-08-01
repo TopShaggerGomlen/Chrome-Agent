@@ -267,7 +267,7 @@ git commit -m "Initial Chrome AI Agent MVP"
 {
   "manifest_version": 3,
   "name": "Chrome AI Agent",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "A browser AI agent that can read the current page and run approved task batches.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -1009,7 +1009,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 ```json
 {
   "name": "chrome-ai-agent-server",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "type": "module",
   "scripts": {
     "dev": "node index.js",

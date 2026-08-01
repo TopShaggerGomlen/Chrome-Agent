@@ -129,6 +129,35 @@ function anaesthesiaCommentsRecord() {
   return workflowRecord;
 }
 
+function recordAtGoal(goalId) {
+  const workflowRecord = { id: `goal-${goalId}`, phase: "queued", queueIndex: 0 };
+  workflows.ensureContractGoalState(workflowRecord);
+  while (workflows.currentContractGoal(workflowRecord)?.id !== goalId) {
+    const goal = workflows.currentContractGoal(workflowRecord);
+    if (!goal) throw new Error(`Could not reach workflow goal ${goalId}.`);
+    workflows.completeContractGoal(workflowRecord, goal.id, { method: "test" });
+  }
+  return workflowRecord;
+}
+
+function chartMenuPage(elements, title = "Active Problems") {
+  return {
+    title,
+    text: title,
+    chunks: [],
+    formValues: [],
+    elements
+  };
+}
+
+function chartMenuControl(ariaLabel, selector, extra = {}) {
+  return patientSummaryControl(ariaLabel, selector, {
+    tag: "a",
+    role: "treeitem",
+    ...extra
+  });
+}
+
 function patientSummaryPage(elements = []) {
   return {
     title: "Active Problems",
@@ -218,6 +247,119 @@ test("unrecognized pages stay on the provider planning path", () => {
     record,
     page: { title: "Unrelated page", elements: [], formValues: [] },
   }), null);
+});
+
+test("later workflow goals route back from Anaesthesia Clearance to the EPR chart menu", () => {
+  const decision = navigation.planTrakCareNavigation({
+    record: recordAtGoal("laboratory.a1c"),
+    page: chartMenuPage([
+      chartMenuControl("Back to: EPR", "#tc_Breadcrumbs-back")
+    ], "Anaesthesia Clearance")
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.action.type, "click");
+  assert.equal(decision.action.selector, "#tc_Breadcrumbs-back");
+  assert.equal(decision.reasonCode, "trakcare_epr_back_observed");
+  assert.deepEqual(decision.postcondition, {
+    kind: "trakcare_chart_menu_group_observed",
+    group: "laboratory"
+  });
+  assert.equal(decision.allowVisualFallback, false);
+});
+
+test("chart-menu routing expands a group, then opens the exact target", () => {
+  const groupRecord = recordAtGoal("laboratory.a1c");
+  const groupDecision = navigation.planTrakCareNavigation({
+    record: groupRecord,
+    page: chartMenuPage([
+      chartMenuControl(
+        "Laboratory Has Data. Press Enter to Expand Sub Menus",
+        "#tc_Chart-menu-10"
+      )
+    ])
+  });
+  assert.equal(groupDecision.kind, "action");
+  assert.equal(groupDecision.action.type, "click");
+  assert.equal(groupDecision.action.selector, "#tc_Chart-menu-10");
+  assert.equal(groupDecision.reasonCode, "trakcare_chart_menu_group_observed");
+  assert.deepEqual(groupDecision.postcondition, {
+    kind: "trakcare_chart_submenu_observed",
+    group: "laboratory",
+    target: "lab results - all episode"
+  });
+  assert.equal(groupDecision.allowVisualFallback, false);
+
+  const targetDecision = navigation.planTrakCareNavigation({
+    record: recordAtGoal("laboratory.a1c"),
+    page: chartMenuPage([
+      chartMenuControl(
+        "Laboratory Has Data. Press Enter to Collapse Sub Menus",
+        "#tc_Chart-menu-10"
+      ),
+      chartMenuControl("Lab Results - All Episode Has Data", "#tc_Chart-menu-10-item-2")
+    ])
+  });
+  assert.equal(targetDecision.kind, "action");
+  assert.equal(targetDecision.action.type, "click");
+  assert.equal(targetDecision.action.selector, "#tc_Chart-menu-10-item-2");
+  assert.equal(targetDecision.reasonCode, "trakcare_chart_menu_target_observed");
+  assert.equal(targetDecision.postcondition.kind, "page_matches_any_contract");
+  assert.deepEqual(targetDecision.postcondition.contractIds, ["laboratory_results", "test_set_results"]);
+  assert.deepEqual(targetDecision.postcondition.titleTerms, [["laboratory results"], ["test set results"]]);
+  assert.equal(targetDecision.allowVisualFallback, false);
+});
+
+for (const route of [
+  ["laboratory.urine_cultures", "Laboratory", "Lab Results - All Episode", "#urine-cultures-lab"],
+  ["laboratory.urine_examination", "Laboratory", "Lab Results - All Episode", "#urine-examination-lab"],
+  ["laboratory.creatinine", "Laboratory", "Lab Results - All Episode", "#creatinine-lab"],
+  ["radiology.preop_ct", "Radiology", "Radiology Results", "#radiology-results"],
+  ["radiology.postop_ct", "Radiology", "Radiology Results", "#postop-radiology-results"],
+  ["operations.previous_surgery", "Operations", "Anaesthetic and Operation - All Episode", "#operations-all"],
+  ["operations.index_operation", "Operations", "Current Operation", "#current-operation"],
+  ["medications.prophylactic_antibiotic", "Medication Summary", "All Meds", "#all-meds"],
+  ["medications.discharge_antibiotic", "Medication Summary", "All Meds", "#discharge-all-meds"]
+]) {
+  test(`chart-menu routing opens ${route[0]} from its exact target`, () => {
+    const [goalId, group, target, selector] = route;
+    const decision = navigation.planTrakCareNavigation({
+      record: recordAtGoal(goalId),
+      page: chartMenuPage([
+        chartMenuControl(`${group} Has Data. Press Enter to Collapse Sub Menus`, `#${goalId}-group`),
+        chartMenuControl(`${target} Has Data`, selector)
+      ])
+    });
+    assert.equal(decision.kind, "action");
+    assert.equal(decision.action.type, "click");
+    assert.equal(decision.action.selector, selector);
+    assert.equal(decision.reasonCode, "trakcare_chart_menu_target_observed");
+    assert.equal(decision.allowVisualFallback, false);
+  });
+}
+
+test("chart-menu loading waits and duplicate controls pause deterministically", () => {
+  const loading = navigation.planTrakCareNavigation({
+    record: recordAtGoal("laboratory.a1c"),
+    page: chartMenuPage([
+      chartMenuControl("Laboratory Has Data Loading", "#laboratory-loading")
+    ])
+  });
+  assert.equal(loading.kind, "action");
+  assert.equal(loading.action.type, "wait");
+  assert.equal(loading.reasonCode, "trakcare_chart_menu_loading");
+  assert.equal(loading.allowVisualFallback, false);
+
+  const duplicate = navigation.planTrakCareNavigation({
+    record: recordAtGoal("laboratory.a1c"),
+    page: chartMenuPage([
+      chartMenuControl("Laboratory Has Data. Press Enter to Collapse Sub Menus", "#laboratory-one"),
+      chartMenuControl("Laboratory Has Data. Press Enter to Collapse Sub Menus", "#laboratory-two")
+    ])
+  });
+  assert.equal(duplicate.kind, "blocked");
+  assert.equal(duplicate.reasonCode, "trakcare_chart_menu_group_unscoped");
+  assert.equal(duplicate.allowVisualFallback, false);
 });
 
 test("semantic labels and names survive changed generated element ids", () => {

@@ -27,6 +27,7 @@ import {
   reconcileContractGoalEvidence,
   planContractExploration,
   recordContractFieldEvidence,
+  goalPageStateMatches,
   recordActiveProblemsPageObserved,
   activeProblemsTraversalComplete,
   fieldContractsForGoal,
@@ -2108,7 +2109,7 @@ app.post("/workflow-runs", async (req, res) => {
         cloudConsentKey: consent.key,
         cloudConsentSaved: consent.saved,
         dataClassification: profile.dataClassification,
-        workflowEngine: "contract-v7",
+        workflowEngine: "contract-v8",
         ...workbookMeta
       }
     });
@@ -2528,19 +2529,24 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
     const phaseFieldIds = adapter.phaseFieldIds(profile, record.phase, Object.keys(UROLITHIASIS_FIELD_SCHEMA));
     const goalFieldIds = activeGoal ? activeGoal.fieldIds : phaseFieldIds;
     const providerFields = visualContext ? [] : parsed.fields;
+    const goalPageStateMismatch = Boolean(
+      activeGoal?.fieldIds?.length && !goalPageStateMatches(activeGoal, pageState?.id)
+    );
     const confinedAnaesthesiaGoal = activeGoal?.id === "comorbidities.anaesthesia_comments";
-    const allowedProviderFields = confinedActiveProblemsGoal
-      ? filterActiveProblemsFieldUpdates(providerFields, { allowUnresolved: traversal?.kind === "finalize" })
-      : confinedAnaesthesiaGoal
-        ? filterAnaesthesiaProviderFields(providerFields, { pageStateId: pageState?.id })
-        : providerFields;
+    const allowedProviderFields = goalPageStateMismatch
+      ? []
+      : confinedActiveProblemsGoal
+        ? filterActiveProblemsFieldUpdates(providerFields, { allowUnresolved: traversal?.kind === "finalize" })
+        : confinedAnaesthesiaGoal
+          ? filterAnaesthesiaProviderFields(providerFields, { pageStateId: pageState?.id })
+          : providerFields;
     const prematureUnresolvedCount = Math.max(0, (providerFields || []).length - allowedProviderFields.length);
     const fieldsUpdated = applyWorkflowFieldUpdates(record, allowedProviderFields, goalFieldIds);
     if (traversalExtraction) recordActiveProblemsPageObserved(record, traversal.signature);
     const nextPhase = String(parsed.phase || "");
     const ignoredPhaseTransition = Boolean(nextPhase && nextPhase !== record.phase);
     let completedFieldGoal = false;
-    if (activeGoal?.fieldIds?.length && (fieldsUpdated.length || traversal?.kind === "finalize")) {
+    if (!goalPageStateMismatch && activeGoal?.fieldIds?.length && (fieldsUpdated.length || traversal?.kind === "finalize")) {
       completedFieldGoal = recordContractFieldEvidence(record, fieldsUpdated, {
         pageStateId: pageState?.id,
         traversalComplete: traversal?.kind === "finalize" && activeProblemsTraversalComplete(record)
@@ -2550,7 +2556,8 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         activeGoal = currentContractGoal(record);
       }
     }
-    const explorationStep = !confinedActiveProblemsGoal && !proposedAction && !fieldsUpdated.length && !visualContext
+    if (goalPageStateMismatch) proposedAction = null;
+    const explorationStep = !goalPageStateMismatch && !confinedActiveProblemsGoal && !proposedAction && !fieldsUpdated.length && !visualContext
       ? planContractExploration(record, page, { pageStateId: pageState?.id })
       : null;
     if (explorationStep) proposedAction = explorationStep.action;
@@ -2615,23 +2622,23 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         ...(ignoredPhaseTransition ? ["The provider-suggested phase was ignored; the persisted contract goal controls phase progression."] : []),
         ...(parsed.done ? ["Provider completion was ignored; terminal contract goals control workflow completion."] : []),
         ...(providerActionDiscarded ? ["A provider-proposed action was discarded during Active Problems traversal."] : []),
-        ...(prematureUnresolvedCount ? [confinedAnaesthesiaGoal
+        ...(goalPageStateMismatch ? ["Provider evidence and actions were discarded because the current page does not match the active goal."] : prematureUnresolvedCount ? [confinedAnaesthesiaGoal
           ? `${prematureUnresolvedCount} provider field update(s) were discarded because Anaesthesia evidence is accepted only from verified clearance controls.`
           : `${prematureUnresolvedCount} unresolved field update(s) were deferred until Active Problems traversal completes.`] : []),
         ...(completedFieldGoal ? ["The completed goal's proposed action was discarded; the next goal will be planned from a fresh observation."] : []),
         ...(providerResult.warnings || []),
         ...((actionValidation.blockedActions.length + adapterBlockedActions.length) ? [`${actionValidation.blockedActions.length + adapterBlockedActions.length} action(s) were blocked.`] : [])
       ],
-      planningMode: explorationStep?.planningMode || "provider",
+      planningMode: goalPageStateMismatch ? "deterministic" : explorationStep?.planningMode || "provider",
       goal: activeGoal?.id || "",
       pageState,
-      reasonCode: explorationStep?.reasonCode || "",
+      reasonCode: goalPageStateMismatch ? "workflow_goal_page_mismatch" : explorationStep?.reasonCode || "",
       postcondition: plannedPostcondition,
       completesGoal: activeGoal?.id !== "comorbidities.anaesthesia_comments" && (
         plannedPostcondition?.kind === "page_matches_any_contract" ||
         plannedPostcondition?.completesGoal === true
       ),
-      allowVisualFallback: confinedActiveProblemsGoal || explorationStep ? false : true,
+      allowVisualFallback: goalPageStateMismatch || confinedActiveProblemsGoal || explorationStep ? false : true,
       correlationId: requestCorrelationId,
       contextCursor: resolvedContext.cursor,
       regionHashCount: resolvedContext.regionHashCount,

@@ -11,7 +11,7 @@ test("contract goal state starts first and later records at the correct Patient 
   workflows.ensureContractGoalState(first);
   workflows.ensureContractGoalState(later);
 
-  assert.equal(first.goalState.version, 7);
+  assert.equal(first.goalState.version, 8);
   assert.equal(workflows.currentContractGoal(first).id, "patient_search.enter_urn");
   assert.equal(workflows.currentContractGoal(later).id, "patient_search.return_to_search");
   assert.match(workflows.currentContractGoal(later).instruction, /Care Provider Review/i);
@@ -190,6 +190,22 @@ test("verified Operative Forms navigation preserves Anaesthesia Comments until f
   assert.equal(workflows.recordContractFieldEvidence(record, ["Y"], {
     pageStateId: "anaesthesia_clearance"
   }), true);
+  assert.equal(workflows.currentContractGoal(record).id, "laboratory.a1c");
+});
+
+test("field evidence is rejected when the observed page is outside the active goal contract", () => {
+  const record = { id: "page-state-guard", queueIndex: 0, phase: "queued" };
+  workflows.ensureContractGoalState(record);
+  while (workflows.currentContractGoal(record)?.id !== "laboratory.a1c") {
+    workflows.completeContractGoal(record, workflows.currentContractGoal(record).id, { method: "test" });
+  }
+  const goal = workflows.currentContractGoal(record);
+  assert.equal(workflows.goalPageStateMatches(goal, "laboratory_results"), true);
+  assert.equal(workflows.goalPageStateMatches(goal, "anaesthesia_clearance"), false);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["L"], {
+    pageStateId: "anaesthesia_clearance"
+  }), false);
+  assert.deepEqual(workflows.currentContractGoal(record).resolvedFieldIds || [], []);
   assert.equal(workflows.currentContractGoal(record).id, "laboratory.a1c");
 });
 

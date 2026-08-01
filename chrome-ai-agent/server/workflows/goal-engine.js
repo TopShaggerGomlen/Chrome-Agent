@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export const CONTRACT_GOAL_VERSION = 7;
+export const CONTRACT_GOAL_VERSION = 8;
 
 const GOAL_INSTRUCTIONS = Object.freeze({
   "patient_search.return_to_search": "Use the top-left main menu and the semantic Care Provider Review control to return to Patient Episode Search. If the URL changes but the pane is stale, request a same-URL repaint.",
@@ -64,6 +64,13 @@ const FAILURE_MESSAGES = Object.freeze({
   trakcare_top_episode_epr_unscoped: "EPR could not be associated uniquely with the top episode menu.",
   trakcare_active_problems_not_opened: "Selecting EPR did not open Active Problems.",
   trakcare_operative_forms_submenu_load_timeout: "Operations expanded, but Operative Forms did not finish loading within 10 seconds.",
+  trakcare_epr_back_unscoped: "The EPR back control was not uniquely observable.",
+  trakcare_chart_menu_group_unscoped: "The requested chart-menu group was not uniquely observable.",
+  trakcare_chart_menu_group_not_observed: "The requested chart-menu group was not observable.",
+  trakcare_chart_menu_target_unscoped: "The requested chart-menu item was not uniquely observable.",
+  trakcare_chart_menu_target_not_observed: "The requested chart-menu item was not observable.",
+  trakcare_chart_menu_destination_not_observed: "The requested chart-menu destination did not open.",
+  trakcare_chart_menu_load_timeout: "The requested chart-menu submenu did not finish loading within 10 seconds.",
   trakcare_anaesthesia_clearance_not_observed: "The selected Anaesthesia Clearance page was not observed.",
   trakcare_anaesthesia_clearance_row_not_resolved: "No unique Anaesthesia Clearance row on or before surgery could be selected safely.",
   trakcare_asa_not_found_after_clearance_review: "ASA Classification was not found after reviewing Anaesthesia Clearance.",
@@ -78,6 +85,7 @@ const FAILURE_MESSAGES = Object.freeze({
   workflow_action_stale_target: "The action target changed before it could be applied.",
   workflow_action_frame_inaccessible: "The planned frame was no longer accessible.",
   workflow_action_blocked: "The action target was blocked or disabled.",
+  workflow_goal_page_mismatch: "The current page does not match the active workflow goal.",
   workflow_no_safe_progress: "No safe action, field evidence, or unexplored scroll region remained."
 });
 
@@ -152,6 +160,13 @@ export function currentContractGoal(record) {
   return state.goals.find(goal => goal.id === state.currentGoalId && goal.status === "active") ||
     state.goals.find(goal => goal.status === "active") ||
     null;
+}
+
+export function goalPageStateMatches(goal, pageStateId) {
+  const allowedPageStates = Array.isArray(goal?.pageStates) ? goal.pageStates : [];
+  if (!allowedPageStates.length) return true;
+  const currentPageState = String(pageStateId || "");
+  return Boolean(currentPageState && allowedPageStates.includes(currentPageState));
 }
 
 export function completeContractGoal(record, goalId, completion = {}) {
@@ -310,6 +325,7 @@ export function reconcileContractGoalEvidence(record, evidence = {}) {
 export function recordContractFieldEvidence(record, fieldIds = [], completion = {}) {
   const goal = currentContractGoal(record);
   if (!goal) return false;
+  if (completion.pageStateId && !goalPageStateMatches(goal, completion.pageStateId)) return false;
   const allowed = new Set(goal.fieldIds || []);
   const supplied = [...new Set((fieldIds || []).map(String).filter(Boolean))];
   const invalid = supplied.find(fieldId => !allowed.has(fieldId));

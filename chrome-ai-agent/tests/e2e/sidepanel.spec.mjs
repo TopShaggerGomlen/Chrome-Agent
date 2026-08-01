@@ -80,7 +80,7 @@ test("one explicit approval runs a true multi-action batch", async ({ extensionC
   await expect(panel.locator("#agentStateTitle")).toHaveText("Completed");
 });
 
-test("a contract-v7 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
+test("a contract-v8 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "restore-stopped" });
   const panel = await openSidePanelPage(extensionContext);
   await expect(panel.locator("#workflowStatus")).toContainText("Restored local workflow run run-redacted-001");

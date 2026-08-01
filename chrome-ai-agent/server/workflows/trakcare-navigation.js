@@ -245,6 +245,183 @@ const OPERATIVE_FORMS_READY_ACCESSIBLE_NAMES = Object.freeze([
 ]);
 const OPERATIVE_FORMS_LOADING_ACCESSIBLE_NAME = "operative forms has data loading";
 
+const EPR_BACK_ACCESSIBLE_NAME = "back to: epr";
+const CHART_MENU_ROUTES = Object.freeze({
+  "laboratory.a1c": {
+    group: "laboratory",
+    target: "lab results - all episode",
+    destinationContracts: ["laboratory_results", "test_set_results"],
+  },
+  "laboratory.urine_cultures": {
+    group: "laboratory",
+    target: "lab results - all episode",
+    destinationContracts: ["laboratory_results", "test_set_results"],
+  },
+  "laboratory.urine_examination": {
+    group: "laboratory",
+    target: "lab results - all episode",
+    destinationContracts: ["laboratory_results", "test_set_results"],
+  },
+  "laboratory.creatinine": {
+    group: "laboratory",
+    target: "lab results - all episode",
+    destinationContracts: ["laboratory_results", "test_set_results"],
+  },
+  "radiology.preop_ct": {
+    group: "radiology",
+    target: "radiology results",
+    destinationContracts: ["radiology_results", "results_detail"],
+  },
+  "radiology.postop_ct": {
+    group: "radiology",
+    target: "radiology results",
+    destinationContracts: ["radiology_results", "results_detail"],
+  },
+  "operations.previous_surgery": {
+    group: "operations",
+    target: "anaesthetic and operation - all episode",
+    destinationContracts: ["operation_all_episodes", "operation_record"],
+  },
+  "operations.index_operation": {
+    group: "operations",
+    target: "current operation",
+    destinationContracts: ["current_operation", "operation_record"],
+  },
+  "medications.prophylactic_antibiotic": {
+    group: "medication summary",
+    target: "all meds",
+    destinationContracts: ["all_meds"],
+  },
+  "medications.discharge_antibiotic": {
+    group: "medication summary",
+    target: "all meds",
+    destinationContracts: ["all_meds"],
+  },
+});
+
+function semanticValueStartsWith(element, expected) {
+  const prefix = normalized(expected);
+  return semanticControlValues(element).some(value => value === prefix ||
+    value.startsWith(`${prefix} has data`) ||
+    value.startsWith(`${prefix} selected`) ||
+    value.startsWith(`${prefix} loading`) ||
+    value.startsWith(`${prefix}.`));
+}
+
+function controlIsLoading(element) {
+  return semanticControlValues(element).some(value => /\bloading\b/.test(value));
+}
+
+function controlIsExpanded(element) {
+  return semanticControlValues(element).some(value =>
+    value.includes("press enter to collapse sub menus")
+  );
+}
+
+function chartMenuControls(elements, accessibleName) {
+  return (elements || []).filter(element =>
+    element?.visible !== false && element?.enabled !== false && !element?.disabled &&
+    semanticValueStartsWith(element, accessibleName)
+  );
+}
+
+function titleTermsForContract(contractId) {
+  const contract = TRAKCARE_CONTRACT_SET.pages?.[contractId];
+  return [
+    ...(contract?.titleIncludes || []),
+    ...(contract?.titleIncludesAny || []),
+  ].map(normalized).filter(Boolean);
+}
+
+function chartMenuDestinationPostcondition(route) {
+  const titleTerms = route.destinationContracts
+    .map(titleTermsForContract)
+    .filter(terms => terms.length);
+  return {
+    kind: "page_matches_any_contract",
+    contractIds: route.destinationContracts,
+    titleTerms,
+    failureReasonCode: "trakcare_chart_menu_destination_not_observed",
+    workflowDestinationNotOpened: true,
+  };
+}
+
+function chartMenuAction(goal, element, route, stage, reasonCode, description) {
+  return {
+    kind: "action",
+    planningMode: "deterministic",
+    goal: goal.id,
+    action: collectionAction("click", element, "", description),
+    postcondition: stage === "target"
+      ? chartMenuDestinationPostcondition(route)
+      : {
+          kind: "trakcare_chart_submenu_observed",
+          group: route.group,
+          target: route.target,
+        },
+    reasonCode,
+    completesGoal: false,
+    allowVisualFallback: false,
+  };
+}
+
+function chartMenuWaitAction(goal, element, route) {
+  return {
+    kind: "action",
+    planningMode: "deterministic",
+    goal: goal.id,
+    action: collectionAction("wait", element, "", `Wait for the ${route.group} chart menu to finish loading.`),
+    postcondition: {
+      kind: "trakcare_chart_submenu_observed",
+      group: route.group,
+      target: route.target,
+    },
+    reasonCode: "trakcare_chart_menu_loading",
+    completesGoal: false,
+    allowVisualFallback: false,
+  };
+}
+
+function planChartMenuNavigation(record, page, pageStateId) {
+  const goal = currentContractGoal(record);
+  const route = CHART_MENU_ROUTES[goal?.id];
+  if (!route || route.destinationContracts.some(contractId => pageStateId === contractId)) return null;
+
+  const groups = chartMenuControls(page?.elements, route.group);
+  if (groups.length > 1) return blocked(goal.id, "trakcare_chart_menu_group_unscoped", false);
+
+  if (!groups.length) {
+    const backControls = exactVisibleAccessibleControls(page?.elements, EPR_BACK_ACCESSIBLE_NAME);
+    if (backControls.length > 1) return blocked(goal.id, "trakcare_epr_back_unscoped", false);
+    if (backControls.length === 1) {
+      return {
+        kind: "action",
+        planningMode: "deterministic",
+        goal: goal.id,
+        action: collectionAction("click", backControls[0], "", "Return to EPR before opening the next chart menu."),
+        postcondition: {
+          kind: "trakcare_chart_menu_group_observed",
+          group: route.group,
+        },
+        reasonCode: "trakcare_epr_back_observed",
+        completesGoal: false,
+        allowVisualFallback: false,
+      };
+    }
+    return blocked(goal.id, "trakcare_chart_menu_group_not_observed", false);
+  }
+
+  const group = groups[0];
+  const targets = chartMenuControls(page?.elements, route.target);
+  if (targets.length > 1) return blocked(goal.id, "trakcare_chart_menu_target_unscoped", false);
+  if (targets.length === 1) {
+    if (controlIsLoading(targets[0])) return chartMenuWaitAction(goal, targets[0], route);
+    return chartMenuAction(goal, targets[0], route, "target", "trakcare_chart_menu_target_observed", `Open ${route.target}.`);
+  }
+  if (controlIsLoading(group) || controlIsExpanded(group)) return chartMenuWaitAction(goal, group, route);
+  return chartMenuAction(goal, group, route, "group", "trakcare_chart_menu_group_observed", `Expand the ${route.group} chart menu.`);
+}
+
 function patientSummaryObserved(page) {
   return /\bpatient\s+summary\b/.test(normalized([page?.title, page?.text].join(" ")));
 }
@@ -405,6 +582,9 @@ export function planTrakCareNavigation({ record, page } = {}) {
       allowVisualFallback: false
     };
   }
+
+  const chartMenuDecision = planChartMenuNavigation(record, page, pageStateId);
+  if (chartMenuDecision) return chartMenuDecision;
 
   if (pageStateId === "episode_list") {
     const goal = currentContractGoal(record);
