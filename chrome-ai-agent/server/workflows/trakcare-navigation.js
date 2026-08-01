@@ -23,6 +23,33 @@ function structuralPageText(page) {
   ].filter(Boolean).join(" ");
 }
 
+const SCOPED_CHUNK_CONTRACT_IDS = Object.freeze([
+  "active_problems",
+  "operative_forms",
+]);
+const SCOPED_CHUNK_CONFIDENCE = 1;
+
+function chunkPageText(chunk) {
+  return [chunk?.heading, chunk?.text].filter(Boolean).join(" ");
+}
+
+function scopedChunkMatches(entries, page) {
+  const scopedContracts = new Map(entries.filter(([id]) =>
+    SCOPED_CHUNK_CONTRACT_IDS.includes(id)
+  ));
+  const matches = [];
+  for (const [chunkIndex, chunk] of (page?.chunks || []).entries()) {
+    const text = chunkPageText(chunk);
+    if (!text) continue;
+    for (const [id, contract] of scopedContracts) {
+      if (contractMatchesText(contract, text)) {
+        matches.push({ id, chunkIndex });
+      }
+    }
+  }
+  return matches;
+}
+
 function controlPageText(page) {
   return [
     ...(page?.elements || []).filter(element => element?.visible !== false).flatMap(element => [
@@ -51,6 +78,17 @@ export function classifyTrakCarePage(page) {
   if (signatureMatches.length) {
     return { id: signatureMatches[0][0], confidence: 1, matchedBy: "control_signature" };
   }
+
+  const scopedMatches = scopedChunkMatches(entries, page);
+  if (scopedMatches.length) {
+    if (scopedMatches.length !== 1) return null;
+    return {
+      id: scopedMatches[0].id,
+      confidence: SCOPED_CHUNK_CONFIDENCE,
+      matchedBy: "structure",
+    };
+  }
+
   const titleMatches = entries
     .filter(([, contract]) => contractMatchesText(contract, page?.title))
     .sort((left, right) =>
@@ -69,7 +107,9 @@ export function classifyTrakCarePage(page) {
   }
 
   const controlMatches = entries
-    .filter(([, contract]) => contractMatchesText(contract, controls))
+    .filter(([id, contract]) =>
+      !SCOPED_CHUNK_CONTRACT_IDS.includes(id) && contractMatchesText(contract, controls)
+    )
     .sort((left, right) =>
       JSON.stringify(right[1]).length - JSON.stringify(left[1]).length);
   return controlMatches.length
@@ -496,7 +536,8 @@ export function planTrakCareNavigation({ record, page } = {}) {
   const operativeForms = operativeFormsState(record);
   const canRouteOperativeForms = operativeForms && (
     (pageStateId === "active_problems" && patientSummaryObserved(page)) ||
-    (pageStateId === "current_operation" && operativeForms.state.operationsExpanded)
+    ((pageStateId === "current_operation" || pageStateId === "operation_all_episodes") &&
+      operativeForms.state.operationsExpanded)
   );
   if (canRouteOperativeForms) {
     const { goal, state } = operativeForms;

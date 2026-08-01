@@ -1739,7 +1739,8 @@ const ACTIVE_PROBLEMS_NEXT_LABEL = "active problems next page";
 const ACTIVE_PROBLEMS_PREVIOUS_LABEL = "active problems previous page";
 const OPERATIVE_FORMS_ACCESSIBLE_NAMES = new Set([
   "operative forms has data",
-  "operative forms selected has data"
+  "operative forms selected has data",
+  "operative forms has data loading"
 ]);
 
 function activeProblemsNormalized(value) {
@@ -1771,10 +1772,260 @@ function exactOperativeFormsControls(snapshot) {
 
 function anaesthesiaClearanceObserved(snapshot) {
   const values = [
-    ...(snapshot?.elements || []).flatMap(element => [element?.label, element?.ariaLabel, element?.name]),
-    ...(snapshot?.formValues || []).flatMap(field => [field?.label, field?.ariaLabel, field?.name])
+    ...(snapshot?.elements || [])
+      .filter(element => element?.visible !== false)
+      .flatMap(element => [
+        element?.label,
+        element?.ariaLabel,
+        element?.name,
+        element?.text,
+        element?.valueText
+      ]),
+    ...(snapshot?.formValues || []).flatMap(field => [
+      field?.label,
+      field?.ariaLabel,
+      field?.name
+    ])
   ].map(activeProblemsNormalized);
   return values.includes("asa classification") || values.includes("q100a");
+}
+
+const WORKFLOW_DESTINATION_TITLE_TERMS = Object.freeze({
+  patient_list: Object.freeze([Object.freeze(["patient list"])]),
+  episode_list: Object.freeze([Object.freeze(["episode list"])]),
+  active_problems: Object.freeze([Object.freeze(["active problems"])]),
+  laboratory_results: Object.freeze([Object.freeze(["laboratory results"])]),
+  test_set_results: Object.freeze([Object.freeze(["test set results"])]),
+  radiology_results: Object.freeze([Object.freeze(["radiology results"])]),
+  results_detail: Object.freeze([Object.freeze(["results detail"])]),
+  current_operation: Object.freeze([Object.freeze(["current operation"])]),
+  operation_all_episodes: Object.freeze([Object.freeze(["anaesthetic and operation", "all episode"])]),
+  operation_record: Object.freeze([Object.freeze(["operation record"])]),
+  operative_forms: Object.freeze([Object.freeze(["operative forms"])]),
+  anaesthesia_clearance: Object.freeze([Object.freeze(["anaesthesia clearance"])]),
+  medications_administration: Object.freeze([Object.freeze(["medications administration"])]),
+  all_meds: Object.freeze([Object.freeze(["all meds"])]),
+  pacs_viewer: Object.freeze([Object.freeze(["pacs"]), Object.freeze(["xero"])]),
+  patient_episode_search: Object.freeze([Object.freeze(["patient episode search"])]),
+});
+
+function workflowSnapshotUrl(snapshot) {
+  return String(
+    snapshot?.url ||
+    snapshot?.context?.url ||
+    snapshot?.target?.url ||
+    ""
+  );
+}
+
+function workflowSnapshotDocumentId(snapshot) {
+  const direct =
+    snapshot?.context?.documentId ||
+    snapshot?.target?.documentId ||
+    snapshot?.documentId;
+  if (direct) return String(direct);
+
+  const frames = [
+    ...(Array.isArray(snapshot?.accessibleFrames) ? snapshot.accessibleFrames : []),
+    ...(Array.isArray(snapshot?.frames) ? snapshot.frames : [])
+  ];
+  const main = frames.find(frame => Number(frame?.frameId || 0) === 0) || frames[0];
+  return String(main?.documentIdentity || main?.documentId || "");
+}
+
+function workflowDestinationIdentityValues(snapshot) {
+  const values = [];
+  const title = activeProblemsNormalized(snapshot?.title);
+  if (title) values.push(title);
+
+  const chunks = [
+    ...(Array.isArray(snapshot?.chunks) ? snapshot.chunks : []),
+    ...(Array.isArray(snapshot?.accessibleFrames)
+      ? snapshot.accessibleFrames.flatMap(frame => frame?.chunks || [])
+      : [])
+  ];
+  for (const chunk of chunks) {
+    // A chunk heading is the only scoped content that can establish destination
+    // identity. Chunk body text and interactive menu labels are intentionally
+    // excluded because they routinely mention routes that were not opened.
+    const heading = activeProblemsNormalized(chunk?.heading);
+    if (heading) values.push(heading);
+  }
+  return [...new Set(values)];
+}
+
+function workflowNormalizeDestinationTermGroups(value) {
+  if (!Array.isArray(value) || !value.length) return [];
+  if (value.every(term => typeof term === "string")) return [value];
+  return value
+    .map(group => Array.isArray(group) ? group : [group])
+    .map(group => group.map(term => activeProblemsNormalized(term)).filter(Boolean))
+    .filter(group => group.length);
+}
+
+function workflowDestinationTermsForContract(contractId, postcondition, index = 0) {
+  const custom = postcondition?.titleTerms;
+  if (Array.isArray(custom) && custom.length) {
+    if (custom.every(term => typeof term === "string")) {
+      return postcondition?.contractIds?.length > 1 &&
+        Array.isArray(postcondition.contractIds)
+        ? [[activeProblemsNormalized(custom[index])].filter(Boolean)]
+        : workflowNormalizeDestinationTermGroups(custom);
+    }
+    const selected = custom[index];
+    if (selected !== undefined) return workflowNormalizeDestinationTermGroups(selected);
+  }
+  return WORKFLOW_DESTINATION_TITLE_TERMS[contractId] || [];
+}
+
+function workflowDestinationSpecMatches(values, termGroups) {
+  return termGroups.some(group => values.some(value =>
+    group.every(term => value.includes(term))
+  ));
+}
+
+function workflowDestinationSpecs(postcondition) {
+  const ids = [
+    ...(Array.isArray(postcondition?.contractIds) ? postcondition.contractIds : []),
+    postcondition?.contractId
+  ].map(value => String(value || "").trim()).filter(Boolean);
+  return [...new Set(ids)].map((id, index) => ({
+    id,
+    terms: workflowDestinationTermsForContract(id, postcondition, index)
+  }));
+}
+
+function workflowRecognizedDestinationIds(snapshot, postcondition) {
+  const values = workflowDestinationIdentityValues(snapshot);
+  const specs = workflowDestinationSpecs(postcondition);
+  const knownSpecs = Object.entries(WORKFLOW_DESTINATION_TITLE_TERMS).map(([id, terms]) => ({ id, terms }));
+  const matches = [...knownSpecs, ...specs]
+    .filter((spec, index, all) => all.findIndex(candidate => candidate.id === spec.id) === index)
+    .filter(spec => workflowDestinationSpecMatches(values, spec.terms))
+    .map(spec => spec.id);
+  return matches;
+}
+
+function workflowNavigationBaseline(postcondition = {}, snapshot = null) {
+  const nested = postcondition?.baseline ||
+    postcondition?.preActionBaseline ||
+    postcondition?.navigationBaseline ||
+    postcondition?.before ||
+    {};
+  const firstValue = (...values) => values.find(value => value !== undefined && value !== null && String(value) !== "") || "";
+  const snapshotFingerprint = snapshot ? workflowObservationFingerprint(snapshot) : "";
+  return {
+    url: String(firstValue(
+      postcondition?.baselineUrl,
+      postcondition?.preActionUrl,
+      postcondition?.previousUrl,
+      nested.url,
+      nested.baselineUrl,
+      nested.preActionUrl,
+      workflowSnapshotUrl(snapshot)
+    )),
+    documentId: String(firstValue(
+      postcondition?.baselineDocumentId,
+      postcondition?.preActionDocumentId,
+      postcondition?.previousDocumentId,
+      nested.documentId,
+      nested.baselineDocumentId,
+      nested.preActionDocumentId,
+      workflowSnapshotDocumentId(snapshot)
+    )),
+    contentFingerprint: String(firstValue(
+      postcondition?.baselineContentFingerprint,
+      postcondition?.baselineFingerprint,
+      postcondition?.preActionContentFingerprint,
+      postcondition?.preActionFingerprint,
+      postcondition?.previousContentFingerprint,
+      postcondition?.previousFingerprint,
+      nested.contentFingerprint,
+      nested.fingerprint,
+      nested.baselineContentFingerprint,
+      nested.baselineFingerprint,
+      snapshotFingerprint
+    ))
+  };
+}
+
+function workflowNavigationPostcondition(postcondition, snapshot) {
+  if (!postcondition || ![
+    "page_matches_contract",
+    "page_matches_any_contract"
+  ].includes(postcondition.kind)) return postcondition;
+  const baseline = workflowNavigationBaseline(postcondition, snapshot);
+  return {
+    ...postcondition,
+    requireTransition: true,
+    baseline,
+    baselineUrl: baseline.url,
+    baselineDocumentId: baseline.documentId,
+    baselineContentFingerprint: baseline.contentFingerprint
+  };
+}
+
+function workflowNavigationTransitionObserved(postcondition, snapshot) {
+  const baseline = workflowNavigationBaseline(postcondition);
+  const current = {
+    url: workflowSnapshotUrl(snapshot),
+    documentId: workflowSnapshotDocumentId(snapshot),
+    contentFingerprint: workflowObservationFingerprint(snapshot)
+  };
+  const comparable = Object.keys(baseline)
+    .filter(key => baseline[key] && current[key])
+    .map(key => [baseline[key], current[key]]);
+  return comparable.length > 0 && comparable.some(([before, after]) => before !== after);
+}
+
+function workflowNavigationTransitionRequired(postcondition, snapshot) {
+  if (postcondition?.requireTransition === true ||
+      postcondition?.transitionRequired === true ||
+      postcondition?.production === true) return true;
+  // Legacy direct evaluator tests use compact snapshots without a browser
+  // target. Real workflow snapshots always carry context/target metadata.
+  return Boolean(
+    snapshot?.context ||
+    snapshot?.target ||
+    snapshot?.frameCoverage ||
+    snapshot?.accessibleFrames
+  );
+}
+
+function workflowDestinationFailureReason(postcondition) {
+  return postcondition?.failureReasonCode ||
+    (postcondition?.contractId === "patient_list"
+      ? "trakcare_patient_list_not_opened"
+      : "workflow_destination_not_opened");
+}
+
+function evaluateWorkflowDestinationPostcondition(postcondition, snapshot) {
+  const failureReasonCode = workflowDestinationFailureReason(postcondition);
+  const recognizedIds = workflowRecognizedDestinationIds(snapshot, postcondition);
+  const expectedIds = workflowDestinationSpecs(postcondition).map(spec => spec.id);
+  const recognizedExpected = recognizedIds.filter(id => expectedIds.includes(id));
+
+  // A destination is valid only when exactly one scoped identity is observed.
+  // This rejects both source-menu mentions and pages whose title/chunk headings
+  // identify multiple possible destinations.
+  if (recognizedIds.length !== 1 || recognizedExpected.length !== 1) {
+    return { ok: false, reasonCode: failureReasonCode };
+  }
+
+  const recognizedId = recognizedExpected[0];
+  if (recognizedId === "anaesthesia_clearance" && !anaesthesiaClearanceObserved(snapshot)) {
+    return { ok: false, reasonCode: failureReasonCode };
+  }
+
+  if (workflowNavigationTransitionRequired(postcondition, snapshot)) {
+    const baseline = workflowNavigationBaseline(postcondition);
+    const hasBaseline = Object.values(baseline).some(Boolean);
+    if (!hasBaseline || !workflowNavigationTransitionObserved(postcondition, snapshot)) {
+      return { ok: false, reasonCode: "workflow_context_stale" };
+    }
+  }
+
+  return { ok: true, reasonCode: "" };
 }
 
 function workflowChartMenuControls(snapshot, accessibleName, { includeLoading = false } = {}) {
@@ -2050,6 +2301,7 @@ function workflowPostconditionMessage(reasonCode) {
     workflow_scroll_position_unchanged: "Workflow paused: the selected scroll region did not move after three attempts.",
     workflow_field_value_unchanged: "Workflow paused: typing did not apply a new value to the intended field.",
     workflow_destination_not_opened: "Workflow paused: the expected destination page did not open.",
+    workflow_context_stale: "Workflow paused: the destination was recognized, but the page did not transition from the pre-action context.",
     workflow_observation_unchanged: "Workflow paused: the action did not produce an observable page change.",
     workflow_cdp_fallback_failed: "Workflow paused: both DOM execution and the guarded CDP fallback failed.",
     workflow_goal_page_mismatch: "Workflow paused: the current page does not match the active workflow goal."
@@ -2087,6 +2339,7 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
     "trakcare_active_problems_pagination_cycle",
+    "workflow_context_stale",
     "workflow_restart_required"
   ].includes(outcome?.reasonCode || step?.reasonCode);
   return [
@@ -2157,26 +2410,7 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
       : { ok: false, reasonCode: "trakcare_chart_menu_target_not_observed" };
   }
   if (postcondition.kind === "page_matches_contract") {
-    const expectedTitle = {
-      patient_list: "patient list",
-      active_problems: "active problems",
-      operative_forms: "operative forms",
-      anaesthesia_clearance: "anaesthesia clearance"
-    }[postcondition.contractId];
-    const matched = postcondition.contractId === "anaesthesia_clearance"
-      ? anaesthesiaClearanceObserved(snapshot)
-      : expectedTitle && [
-      snapshot?.title,
-      snapshot?.text,
-      ...(snapshot?.chunks || []).map(chunk => chunk?.text)
-    ].filter(Boolean).join(" ").toLowerCase().includes(expectedTitle);
-    const failureReasonCode = postcondition.failureReasonCode ||
-      (postcondition.contractId === "patient_list"
-        ? "trakcare_patient_list_not_opened"
-        : "workflow_destination_not_opened");
-    return matched
-      ? { ok: true, reasonCode: "" }
-      : { ok: false, reasonCode: failureReasonCode };
+    return evaluateWorkflowDestinationPostcondition(postcondition, snapshot);
   }
   if (postcondition.kind === "active_problems_page_advanced") {
     const expectedFrameId = Number(postcondition.frameId || 0);
@@ -2239,22 +2473,7 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
       : { ok: false, reasonCode: "trakcare_urn_value_not_applied" };
   }
   if (postcondition.kind === "page_matches_any_contract") {
-    const observedText = [
-      snapshot?.title,
-      snapshot?.text,
-      ...(snapshot?.chunks || []).map(chunk => chunk?.text)
-    ].filter(Boolean).join(" ").toLowerCase();
-    const matched = ((postcondition.contractIds || []).includes("anaesthesia_clearance") &&
-      anaesthesiaClearanceObserved(snapshot)) ||
-      (postcondition.titleTerms || []).some(group =>
-        Array.isArray(group) && group.length &&
-        group.every(term => observedText.includes(String(term || "").toLowerCase())));
-    return matched
-      ? { ok: true, reasonCode: "" }
-      : {
-        ok: false,
-        reasonCode: postcondition.failureReasonCode || "workflow_destination_not_opened"
-      };
+    return evaluateWorkflowDestinationPostcondition(postcondition, snapshot);
   }
   if (postcondition.kind === "observation_changed") {
     return workflowObservationFingerprint(snapshot) !== String(postcondition.previousFingerprint || "")
@@ -2297,8 +2516,18 @@ function workflowPostconditionRequiresFreshContext(postcondition) {
     "trakcare_chart_menu_group_observed",
     "trakcare_chart_submenu_observed"
   ].includes(postcondition?.kind) ||
-    (postcondition?.kind === "page_matches_contract" &&
-      postcondition?.contractId === "active_problems");
+    ["page_matches_contract", "page_matches_any_contract"].includes(postcondition?.kind);
+}
+
+function workflowNavigationDestinationPostcondition(postcondition) {
+  return ["page_matches_contract", "page_matches_any_contract"]
+    .includes(postcondition?.kind);
+}
+
+function invalidateWorkflowContextAfterNavigation(record, postcondition) {
+  if (!workflowNavigationDestinationPostcondition(postcondition)) return;
+  workflowContextStates.delete(workflowContextKey(record));
+  workflowForceFullContext = true;
 }
 
 async function pollWorkflowPostcondition(postcondition, record, timeoutOverrideMs = 0) {
@@ -2516,6 +2745,7 @@ function shouldReturnToEmr(phase) {
 
 async function executeWorkflowAction(action, record, snapshot, postcondition = null, planningMode = "provider") {
   const bound = workflowActionWithVariables(action, record, snapshot);
+  const effectivePostcondition = workflowNavigationPostcondition(postcondition, snapshot);
   const opensViewer = workflowActionOpensViewer(bound, record);
   let execution = null;
   try {
@@ -2551,16 +2781,16 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
       }).catch(() => {});
       return { status: "stopped", reasonCode: "workflow_stopped", snapshot: null };
     }
-    await sleep(workflowPostActionDelayMs(postcondition));
+    await sleep(workflowPostActionDelayMs(effectivePostcondition));
     if (opensViewer) await resolveWorkflowViewerLease(record);
-    const cdpEligible = postcondition && ["click", "type"].includes(bound.type) && planningMode !== "visual";
+    const cdpEligible = effectivePostcondition && ["click", "type"].includes(bound.type) && planningMode !== "visual";
     const cdpFallbackEligible = cdpEligible &&
-      workflowPostconditionAllowsCdpFallback(postcondition);
+      workflowPostconditionAllowsCdpFallback(effectivePostcondition);
     const deterministicMenuPostcondition = [
       "trakcare_operative_forms_control_observed",
       "trakcare_chart_menu_group_observed",
       "trakcare_chart_submenu_observed"
-    ].includes(postcondition?.kind);
+    ].includes(effectivePostcondition?.kind);
     const initialPostconditionTimeoutMs =
       deterministicMenuPostcondition
         ? 10000
@@ -2568,7 +2798,7 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
           ? 2500
           : 0;
     let postconditionOutcome = await pollWorkflowPostcondition(
-      postcondition,
+      effectivePostcondition,
       record,
       initialPostconditionTimeoutMs
     );
@@ -2576,14 +2806,14 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
       postconditionOutcome = {
         ...postconditionOutcome,
         reasonCode: workflowPostconditionTimeoutReason(
-          postcondition,
+          effectivePostcondition,
           postconditionOutcome.reasonCode
         )
       };
     }
     if (
       postconditionOutcome.status === "failed" &&
-      postcondition &&
+      effectivePostcondition &&
       cdpFallbackEligible
     ) {
       const cdpResult = await sendToBackground({
@@ -2597,7 +2827,7 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
         addCollectionLog(`Workflow: DOM ${bound.type} did not satisfy its postcondition; guarded CDP fallback was dispatched.`);
         postconditionOutcome = {
           ...(await pollWorkflowPostcondition(
-            postcondition,
+            effectivePostcondition,
             record,
             bound.type === "click" ? 7500 : 0
           )),
@@ -2615,9 +2845,12 @@ async function executeWorkflowAction(action, record, snapshot, postcondition = n
     }
     if (
       postconditionOutcome.status === "verified" &&
-      workflowPostconditionRequiresFreshContext(postcondition)
+      workflowPostconditionRequiresFreshContext(effectivePostcondition)
     ) {
-      workflowForceFullContext = true;
+      invalidateWorkflowContextAfterNavigation(record, effectivePostcondition);
+      if (!workflowNavigationDestinationPostcondition(effectivePostcondition)) {
+        workflowForceFullContext = true;
+      }
     }
     postJson(`${API_BASE}/workflow-runs/${encodeURIComponent(workflowRun.id)}/diagnostics/events`, {
       eventType: "workflow_action",
@@ -2755,7 +2988,8 @@ async function runWorkflowLoop() {
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
-    "trakcare_active_problems_pagination_cycle"
+    "trakcare_active_problems_pagination_cycle",
+    "workflow_context_stale"
   ]);
   let lastRecord = null;
   let lastStep = null;

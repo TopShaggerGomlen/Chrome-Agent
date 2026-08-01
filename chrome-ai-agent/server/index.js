@@ -2299,6 +2299,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       phase: record.phase,
       recordOrdinal: record.queueIndex,
       cacheHit: resolvedContext.cacheHit,
+      contextMode: promptPage.contextMode,
       contextBytes: Buffer.byteLength(JSON.stringify(contextPayload), "utf8")
     });
     const asaEvidence = activeGoal?.id === "comorbidities.anaesthesia_comments"
@@ -2464,6 +2465,76 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
           ? false
           : Boolean(!traversalDecision && allowedAction && plannedDeterministicDecision.postcondition),
         allowVisualFallback: Boolean(plannedDeterministicDecision.allowVisualFallback),
+        correlationId: requestCorrelationId,
+        contextCursor: resolvedContext.cursor,
+        regionHashCount: resolvedContext.regionHashCount,
+        cacheHit: resolvedContext.cacheHit,
+        visualFallbackUsed: false,
+        visualCaptureId: "",
+        visualTileCount: 0,
+        validation,
+        run: workflowRunPayload(saved)
+      });
+      return;
+    }
+    const earlyGoalPageStateMismatch = Boolean(
+      !plannedDeterministicDecision &&
+      activeGoal?.fieldIds?.length &&
+      !goalPageStateMatches(activeGoal, pageState?.id)
+    );
+    if (earlyGoalPageStateMismatch) {
+      const goalId = safeText(activeGoal.id, 120);
+      const expectedPageStates = Array.isArray(activeGoal.pageStates)
+        ? activeGoal.pageStates.map(state => safeText(state, 120)).filter(Boolean).slice(0, 8)
+        : [];
+      const observedPageState = safeText(pageState?.id, 120);
+      const contextMode = safeText(promptPage.contextMode || "full", 20);
+      const warning = "Provider evidence and actions were discarded because the current page does not match the active goal.";
+      saveRecordAudit(record, "workflow_goal_page_mismatch", {
+        goalId,
+        expectedPageStates,
+        observedPageState,
+        contextMode,
+        cacheHit: resolvedContext.cacheHit,
+        reasonCode: "workflow_goal_page_mismatch"
+      });
+      const validation = assessUrolithiasisReview(record);
+      const saved = await workflowStore.save(run);
+      workflowDiagnostics.record(run.id, {
+        correlationId: requestCorrelationId,
+        eventType: "workflow_planning",
+        result: "blocked",
+        phase: record.phase,
+        recordOrdinal: record.queueIndex,
+        planningMode: "deterministic",
+        reasonCode: "workflow_goal_page_mismatch",
+        goalId,
+        expectedPageStates,
+        observedPageState,
+        contextMode,
+        discoveredFrameCount: page.discoveredFrameCount,
+        accessibleFrameCount: page.accessibleFrames?.length,
+        observedElementCount: page.elements?.length,
+        observedFormValueCount: page.formValues?.length,
+        contextBytes: Buffer.byteLength(JSON.stringify(contextPayload), "utf8"),
+        cacheHit: resolvedContext.cacheHit,
+        visualFallback: false
+      });
+      res.json({
+        reply: "The current page does not match the active workflow goal. Deterministic recovery is required before provider planning.",
+        done: false,
+        phase: record.phase,
+        action: null,
+        blockedActions: [],
+        fieldsUpdated: [],
+        warnings: [warning],
+        planningMode: "deterministic",
+        goal: activeGoal.id,
+        pageState,
+        reasonCode: "workflow_goal_page_mismatch",
+        postcondition: null,
+        completesGoal: false,
+        allowVisualFallback: false,
         correlationId: requestCorrelationId,
         contextCursor: resolvedContext.cursor,
         regionHashCount: resolvedContext.regionHashCount,
@@ -2654,6 +2725,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       correlationId: requestCorrelationId,
       eventType: "provider_error",
       result: error?.name === "AbortError" ? "stopped" : "failed",
+      reasonCode: error?.code === "CONTEXT_REFRESH_REQUIRED" ? "workflow_context_stale" : "",
       latencyMs: Date.now() - startedAt
     });
     const status = error.code === "CONTEXT_BUDGET_EXCEEDED"
@@ -2686,6 +2758,12 @@ app.post("/workflow-runs/:runId/diagnostics/events", async (req, res) => {
       retryCount: req.body?.retryCount,
       planningMode: req.body?.planningMode,
       reasonCode: req.body?.reasonCode,
+      goalId: req.body?.goalId,
+      expectedPageStates: req.body?.expectedPageStates,
+      observedPageState: req.body?.observedPageState,
+      contextMode: req.body?.contextMode,
+      cacheHit: req.body?.cacheHit,
+      contextBytes: req.body?.contextBytes,
       postconditionResult: req.body?.postconditionResult,
       discoveredFrameCount: req.body?.discoveredFrameCount,
       accessibleFrameCount: req.body?.accessibleFrameCount,

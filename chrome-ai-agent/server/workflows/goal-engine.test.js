@@ -324,9 +324,9 @@ test("TrakCare page classification uses titles and structural evidence without g
       chunks: [{ text: "Operative Forms All Episodes" }],
       elements: [{ selector: "#generated-9842", text: "Anaesthesia Clearance", tag: "a" }],
     }),
-    { id: "operative_forms", confidence: 0.75, matchedBy: "structure" },
+    { id: "operative_forms", confidence: 1, matchedBy: "structure" },
   );
-  assert.deepEqual(
+  assert.equal(
     trakCare.classifyTrakCarePage({
       title: "",
       chunks: [],
@@ -335,7 +335,56 @@ test("TrakCare page classification uses titles and structural evidence without g
         { ariaLabel: "Active Problems Next Page", visible: true }
       ]
     }),
-    { id: "active_problems", confidence: 0.6, matchedBy: "controls" },
+    null,
   );
   assert.equal(trakCare.classifyTrakCarePage({ title: "Unrelated", chunks: [], elements: [] }), null);
+});
+
+test("scoped Active Problems and Operative Forms chunks override stale titles", () => {
+  assert.deepEqual(
+    trakCare.classifyTrakCarePage({
+      title: "Active Problems",
+      chunks: [{ heading: "Operative Forms", text: "Anaesthesia Clearance" }],
+      elements: []
+    }),
+    { id: "operative_forms", confidence: 1, matchedBy: "structure" }
+  );
+  assert.deepEqual(
+    trakCare.classifyTrakCarePage({
+      title: "Operative Forms",
+      chunks: [{ heading: "Active Problems", text: "Hypertension" }],
+      elements: []
+    }),
+    { id: "active_problems", confidence: 1, matchedBy: "structure" }
+  );
+});
+
+test("scoped page matches fail closed when multiple chunks identify target pages", () => {
+  assert.equal(trakCare.classifyTrakCarePage({
+    title: "Active Problems",
+    chunks: [
+      { heading: "Active Problems", text: "Diabetes" },
+      { heading: "Operative Forms", text: "Anaesthesia Clearance" }
+    ],
+    elements: []
+  }), null);
+  assert.equal(trakCare.classifyTrakCarePage({
+    title: "Operative Forms",
+    chunks: [
+      { heading: "Active Problems", text: "Diabetes" },
+      { heading: "Active Problems", text: "Hypertension" }
+    ],
+    elements: []
+  }), null);
+});
+
+test("menu-only target text does not classify Active Problems or Operative Forms", () => {
+  assert.equal(trakCare.classifyTrakCarePage({
+    title: "TrakCare",
+    chunks: [],
+    elements: [
+      { ariaLabel: "Active Problems", visible: true },
+      { ariaLabel: "Operative Forms Has Data", visible: true }
+    ]
+  }), null);
 });

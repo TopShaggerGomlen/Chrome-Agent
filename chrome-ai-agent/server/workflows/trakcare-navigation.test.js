@@ -483,6 +483,123 @@ test("Anaesthesia Comments continues to visible Operative Forms after Operations
   assert.equal(decision.reasonCode, "trakcare_operative_forms_observed");
 });
 
+test("Anaesthesia Comments continues to visible Operative Forms after Operations opens All Episode", () => {
+  const record = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(record).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 0
+  };
+  const decision = navigation.planTrakCareNavigation({
+    record,
+    page: {
+      title: "Anaesthetic and Operation - All Episode",
+      text: "Anaesthetic and Operation - All Episode",
+      chunks: [],
+      elements: [
+        patientSummaryControl(
+          OPERATIVE_FORMS_READY_ACCESSIBLE_NAME,
+          "#generated-operative-all-101"
+        )
+      ],
+      formValues: []
+    }
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.action.selector, "#generated-operative-all-101");
+  assert.equal(decision.postcondition.contractId, "operative_forms");
+  assert.equal(decision.reasonCode, "trakcare_operative_forms_observed");
+});
+
+test("Anaesthesia Comments reuses frame-scoped loading and ambiguity guards on All Episode", () => {
+  const pageFor = elements => ({
+    title: "Anaesthetic and Operation - All Episode",
+    text: "Anaesthetic and Operation - All Episode",
+    chunks: [],
+    elements,
+    formValues: []
+  });
+
+  const loadingRecord = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(loadingRecord).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 4
+  };
+  const loading = navigation.planTrakCareNavigation({
+    record: loadingRecord,
+    page: pageFor([patientSummaryControl(
+      OPERATIVE_FORMS_ACCESSIBLE_NAME,
+      "#all-loading",
+      { frameId: 4 }
+    )])
+  });
+  assert.equal(loading.kind, "action");
+  assert.equal(loading.action.type, "wait");
+  assert.equal(loading.reasonCode, "trakcare_operative_forms_loading");
+  assert.deepEqual(loading.postcondition, {
+    kind: "trakcare_operative_forms_control_observed",
+    frameId: 4
+  });
+
+  const missingRecord = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(missingRecord).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 4
+  };
+  const missing = navigation.planTrakCareNavigation({
+    record: missingRecord,
+    page: pageFor([])
+  });
+  assert.equal(missing.kind, "blocked");
+  assert.equal(missing.reasonCode, "trakcare_operative_forms_not_observed");
+
+  const duplicateRecord = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(duplicateRecord).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 4
+  };
+  const duplicate = navigation.planTrakCareNavigation({
+    record: duplicateRecord,
+    page: pageFor([
+      patientSummaryControl(OPERATIVE_FORMS_READY_ACCESSIBLE_NAME, "#all-main", { frameId: 4 }),
+      patientSummaryControl(OPERATIVE_FORMS_READY_ACCESSIBLE_NAME, "#all-other", { frameId: 9 })
+    ])
+  });
+  assert.equal(duplicate.kind, "blocked");
+  assert.equal(duplicate.reasonCode, "trakcare_operative_forms_not_observed");
+
+  const crossFrameRecord = anaesthesiaCommentsRecord();
+  workflows.currentContractGoal(crossFrameRecord).exploration.operativeForms = {
+    operationsExpanded: true,
+    operationsFrameId: 4
+  };
+  const crossFrame = navigation.planTrakCareNavigation({
+    record: crossFrameRecord,
+    page: pageFor([
+      patientSummaryControl(OPERATIVE_FORMS_READY_ACCESSIBLE_NAME, "#all-other", { frameId: 9 })
+    ])
+  });
+  assert.equal(crossFrame.kind, "blocked");
+  assert.equal(crossFrame.reasonCode, "trakcare_operative_forms_not_observed");
+});
+
+test("Anaesthesia Comments does not click the Anaesthetic and Operation chart target", () => {
+  const decision = navigation.planTrakCareNavigation({
+    record: anaesthesiaCommentsRecord(),
+    page: patientSummaryPage([
+      patientSummaryControl(OPERATIONS_ACCESSIBLE_NAME, "#generated-operations-842"),
+      patientSummaryControl(
+        "Anaesthetic and Operation - All Episode Has Data",
+        "#generated-operations-target"
+      )
+    ])
+  });
+
+  assert.equal(decision.kind, "action");
+  assert.equal(decision.action.selector, "#generated-operations-842");
+  assert.equal(decision.reasonCode, "trakcare_operations_menu_observed");
+});
+
 test("Anaesthesia Comments rejects Current Operation Operative Forms outside the expanded Operations frame", () => {
   const record = anaesthesiaCommentsRecord();
   workflows.currentContractGoal(record).exploration.operativeForms = {

@@ -17,6 +17,7 @@ const ALLOWED_PHASES = new Set(["queued", "patient_search", "chartbook", "comorb
 const ALLOWED_PROVIDERS = new Set(["openai_api_key", "claude_api_key", "openai_signin_codex", "deepseek_r1_ollama", "gpt_oss_20b_ollama"]);
 const ALLOWED_ACTION_TYPES = new Set(["", "scroll", "click", "visualClick", "visualType", "type", "wait", "extract", "readFormValues", "dismissAlert", "navigateCurrentUrl"]);
 const ALLOWED_PLANNING_MODES = new Set(["", "provider", "deterministic", "exploration"]);
+const ALLOWED_CONTEXT_MODES = new Set(["", "full", "delta"]);
 const ALLOWED_REASON_CODES = new Set([
   "",
   "trakcare_search_controls_not_observed",
@@ -54,6 +55,8 @@ const ALLOWED_REASON_CODES = new Set([
   "workflow_action_stale_target",
   "workflow_action_frame_inaccessible",
   "workflow_action_blocked",
+  "workflow_goal_page_mismatch",
+  "workflow_context_stale",
   "workflow_restart_required",
   "trakcare_unknown_postcondition",
   "workflow_scroll_position_unchanged",
@@ -75,6 +78,12 @@ function finiteNumber(value, fallback = 0) {
 
 function safeToken(value, max = 120) {
   return String(value || "").replace(/[^A-Za-z0-9_.:-]/g, "_").slice(0, max);
+}
+
+function safeTokenList(value, maxItems = 8, maxToken = 120) {
+  return Array.isArray(value)
+    ? value.slice(0, maxItems).map(item => safeToken(item, maxToken)).filter(Boolean)
+    : [];
 }
 
 function allowedValue(value, allowed) {
@@ -117,6 +126,10 @@ export function sanitizeDiagnosticEvent(input = {}) {
     actionType: allowedValue(input.actionType, ALLOWED_ACTION_TYPES),
     planningMode: allowedValue(input.planningMode, ALLOWED_PLANNING_MODES),
     reasonCode: allowedValue(input.reasonCode, ALLOWED_REASON_CODES),
+    goalId: safeToken(input.goalId),
+    expectedPageStates: safeTokenList(input.expectedPageStates),
+    observedPageState: safeToken(input.observedPageState),
+    contextMode: allowedValue(input.contextMode, ALLOWED_CONTEXT_MODES),
     postconditionResult: allowedValue(input.postconditionResult, ALLOWED_POSTCONDITION_RESULTS),
     recordOrdinal: Math.max(0, Math.floor(finiteNumber(input.recordOrdinal))),
     latencyMs: finiteNumber(input.latencyMs),
@@ -183,6 +196,11 @@ export class DiagnosticsRegistry {
         actionType: latest.actionType,
         planningMode: latest.planningMode,
         reasonCode: latest.reasonCode,
+        goalId: latest.goalId,
+        expectedPageStates: latest.expectedPageStates,
+        observedPageState: latest.observedPageState,
+        contextMode: latest.contextMode,
+        cacheHit: latest.cacheHit,
         postconditionResult: latest.postconditionResult,
         retryCount: latest.retryCount,
         discoveredFrameCount: latest.discoveredFrameCount,

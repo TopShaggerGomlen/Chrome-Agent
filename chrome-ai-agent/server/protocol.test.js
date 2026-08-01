@@ -179,3 +179,29 @@ test("diagnostics retain identifier-free Operations and Operative Forms reasons"
     assert.equal(JSON.stringify(sanitized).includes("123456"), false);
   }
 });
+
+test("diagnostics retain privacy-safe workflow goal mismatch context", () => {
+  const mismatch = sanitizeDiagnosticEvent({
+    eventType: "workflow_planning",
+    result: "blocked",
+    phase: "comorbidities",
+    planningMode: "deterministic",
+    reasonCode: "workflow_goal_page_mismatch",
+    goalId: "comorbidities.anaesthesia_comments",
+    expectedPageStates: ["operative_forms", "anaesthesia_clearance"],
+    observedPageState: "laboratory_results",
+    contextMode: "delta",
+    cacheHit: true,
+    title: "Patient URN SYN-1234",
+    url: "https://hospital.invalid/patient/SYN-1234",
+    urn: "SYN-1234"
+  });
+  assert.equal(mismatch.reasonCode, "workflow_goal_page_mismatch");
+  assert.equal(mismatch.goalId, "comorbidities.anaesthesia_comments");
+  assert.deepEqual(mismatch.expectedPageStates, ["operative_forms", "anaesthesia_clearance"]);
+  assert.equal(mismatch.observedPageState, "laboratory_results");
+  assert.equal(mismatch.contextMode, "delta");
+  assert.equal(mismatch.cacheHit, true);
+  assert.doesNotMatch(JSON.stringify(mismatch), /SYN-1234|hospital\.invalid/i);
+  assert.equal(sanitizeDiagnosticEvent({ reasonCode: "workflow_context_stale" }).reasonCode, "workflow_context_stale");
+});

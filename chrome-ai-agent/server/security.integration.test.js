@@ -954,6 +954,150 @@ test("Active Problems extracts before deterministic pagination and completes onl
   }
 });
 
+test("field-goal page mismatches pause before provider planning and preserve deterministic recovery precedence", async () => {
+  const server = await startServer();
+  const fakeOllama = await startFakeOllama();
+  try {
+    const pairResponse = await fetch(`${server.baseUrl}/pair`, {
+      method: "POST",
+      headers: { Origin: extensionOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ extensionId, pairingCode: server.pairingCode })
+    });
+    const { backendToken } = await pairResponse.json();
+    const headers = {
+      Origin: extensionOrigin,
+      Authorization: `Bearer ${backendToken}`,
+      "Content-Type": "application/json"
+    };
+    await fetch(`${server.baseUrl}/settings`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ provider: "gpt_oss_20b_ollama", baseUrl: fakeOllama.baseUrl, model: "fake-local-model" })
+    });
+    const run = await fetch(`${server.baseUrl}/workflow-runs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ profileId: "urolithiasis-v3", provider: "gpt_oss_20b_ollama", queue: "SYN-3001,2026-01-10,goal-mismatch" })
+    }).then(response => response.json());
+    const runPath = path.join(server.workflowRunsDir, `${run.id}.json`);
+    const persisted = JSON.parse(await readFile(runPath, "utf8"));
+    const record = persisted.records[0];
+    for (const goal of record.goalState.goals) {
+      if (goal.id === "comorbidities.anaesthesia_comments") break;
+      goal.status = "complete";
+    }
+    const activeGoal = record.goalState.goals.find(goal => goal.id === "comorbidities.anaesthesia_comments");
+    activeGoal.status = "active";
+    record.goalState.currentGoalId = activeGoal.id;
+    record.phase = "comorbidities";
+    await writeFile(runPath, `${JSON.stringify(persisted, null, 2)}\n`);
+
+    const planUrl = `${server.baseUrl}/workflow-runs/${run.id}/records/goal-mismatch/plan`;
+    const mismatchResponse = await fetch(planUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        context: {
+          fullPage: {
+            title: "Laboratory Results",
+            url: "https://fixture.invalid/patient/SYN-3001/laboratory",
+            elements: [],
+            formValues: [],
+            chunks: []
+          }
+        },
+        visualContext: { invalid: true }
+      })
+    });
+    assert.equal(mismatchResponse.status, 200);
+    const mismatch = await mismatchResponse.json();
+    assert.equal(mismatch.action, null);
+    assert.deepEqual(mismatch.fieldsUpdated, []);
+    assert.deepEqual(mismatch.blockedActions, []);
+    assert.equal(mismatch.planningMode, "deterministic");
+    assert.equal(mismatch.reasonCode, "workflow_goal_page_mismatch");
+    assert.equal(mismatch.goal, "comorbidities.anaesthesia_comments");
+    assert.equal(mismatch.allowVisualFallback, false);
+    assert.equal(mismatch.visualFallbackUsed, false);
+    assert.ok(mismatch.warnings.some(warning => /current page does not match the active goal/i.test(warning)));
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    const mismatchAudit = mismatch.run.records[0].audit.at(-1);
+    assert.equal(mismatchAudit.type, "workflow_goal_page_mismatch");
+    assert.equal(mismatchAudit.goalId, "comorbidities.anaesthesia_comments");
+    assert.deepEqual(mismatchAudit.expectedPageStates, ["operative_forms", "anaesthesia_clearance"]);
+    assert.equal(mismatchAudit.observedPageState, "laboratory_results");
+    assert.equal(mismatchAudit.contextMode, "full");
+    assert.equal(mismatchAudit.cacheHit, false);
+
+    const diagnostics = await fetch(`${server.baseUrl}/workflow-runs/${run.id}/diagnostics`, { headers })
+      .then(response => response.json());
+    assert.equal(diagnostics.latest.reasonCode, "workflow_goal_page_mismatch");
+    assert.equal(diagnostics.latest.goalId, "comorbidities.anaesthesia_comments");
+    assert.deepEqual(diagnostics.latest.expectedPageStates, ["operative_forms", "anaesthesia_clearance"]);
+    assert.equal(diagnostics.latest.observedPageState, "laboratory_results");
+    assert.equal(diagnostics.latest.contextMode, "full");
+    assert.equal(diagnostics.latest.cacheHit, false);
+    assert.doesNotMatch(JSON.stringify(diagnostics), /SYN-3001|fixture\.invalid/i);
+
+    const blockedRecoveryResponse = await fetch(planUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        context: {
+          fullPage: {
+            title: "Active Problems",
+            text: "Patient Summary",
+            url: "https://fixture.invalid/patient/SYN-3001/active-problems",
+            elements: [],
+            formValues: [],
+            chunks: []
+          }
+        }
+      })
+    });
+    assert.equal(blockedRecoveryResponse.status, 200);
+    const blockedRecovery = await blockedRecoveryResponse.json();
+    assert.equal(blockedRecovery.action, null);
+    assert.equal(blockedRecovery.reasonCode, "trakcare_operations_menu_not_observed");
+    assert.equal(blockedRecovery.planningMode, "deterministic");
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    const recoveryResponse = await fetch(planUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        context: {
+          fullPage: {
+            title: "Active Problems",
+            text: "Patient Summary",
+            url: "https://fixture.invalid/patient/SYN-3001/active-problems",
+            elements: [{
+              frameId: 2,
+              selector: "#operations",
+              shadowPath: [],
+              tag: "button",
+              role: "button",
+              ariaLabel: "Operations has data. Press Enter to expand sub menus"
+            }],
+            formValues: [],
+            chunks: []
+          }
+        }
+      })
+    });
+    assert.equal(recoveryResponse.status, 200);
+    const recovery = await recoveryResponse.json();
+    assert.equal(recovery.reasonCode, "trakcare_operations_menu_observed");
+    assert.equal(recovery.action.selector, "#operations");
+    assert.equal(recovery.allowVisualFallback, false);
+    assert.equal(fakeOllama.requestCount(), 0);
+  } finally {
+    await fakeOllama.close();
+    await server.close();
+  }
+});
+
 test("workflow routes use the provider driver contract, strict action protocol, budgets, and diagnostics", async () => {
   const server = await startServer();
   const fakeOllama = await startFakeOllama();

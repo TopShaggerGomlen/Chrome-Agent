@@ -424,8 +424,13 @@ test("Workflow Mode waits for the delayed Operative Forms submenu without clicki
 
   await target.waitForURL(/section=operative-forms/, { timeout: 30000 });
   expect(await target.evaluate(() => sessionStorage.getItem("operationsMenuClicks"))).toBe("1");
+  await expect.poll(
+    async () => (await readTestBackendState()).workflowPlanContextModes.length,
+    { timeout: 10000 }
+  ).toBeGreaterThanOrEqual(4);
   const state = await readTestBackendState();
   expect(state.workflowPlanContextModes[2]).toBe("full");
+  expect(state.workflowPlanContextModes[3]).toBe("full");
 });
 
 test("Workflow Mode waits ten seconds after EPR and never repeats an expanded Operations click", async ({ extensionContext }) => {
@@ -684,6 +689,101 @@ test("Workflow Mode verifies the EPR menu and Active Problems destination semant
     reasonCode: "trakcare_active_problems_not_opened"
   });
   expect(results.activeProblems.ok).toBe(true);
+});
+
+test("Workflow destination postconditions require scoped identity and a real navigation transition", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const results = await panel.evaluate(() => {
+    const source = {
+      title: "Episode List",
+      url: "https://fixture.invalid/trakcare/episodes?urn=SYN-1001",
+      context: { url: "https://fixture.invalid/trakcare/episodes?urn=SYN-1001", documentId: "doc-episode" },
+      text: "Operative Forms appears in this source menu",
+      chunks: [{ frameId: 0, chunkId: "menu", heading: "Episode List", text: "Operative Forms" }],
+      elements: [{ frameId: 0, role: "menuitem", ariaLabel: "Operative Forms" }]
+    };
+    const destination = {
+      title: "Operative Forms",
+      url: "https://fixture.invalid/trakcare/chartbook?section=operative-forms",
+      context: { url: "https://fixture.invalid/trakcare/chartbook?section=operative-forms", documentId: "doc-operative" },
+      chunks: [{ frameId: 0, chunkId: "operative", heading: "Operative Forms", text: "Current operation" }],
+      elements: []
+    };
+    const baselineFor = page => ({
+      baselineUrl: page.url,
+      baselineDocumentId: page.context.documentId,
+      baselineContentFingerprint: window.workflowObservationFingerprint(page),
+      requireTransition: true
+    });
+    const operative = {
+      kind: "page_matches_contract",
+      contractId: "operative_forms",
+      failureReasonCode: "trakcare_operative_forms_not_observed"
+    };
+    const anyDestination = {
+      kind: "page_matches_any_contract",
+      contractIds: ["active_problems", "operative_forms"],
+      titleTerms: [["Active Problems"], ["Operative Forms"]],
+      failureReasonCode: "trakcare_chart_menu_destination_not_observed"
+    };
+    return {
+      sourceMenuFalsePositive: window.evaluateWorkflowPostcondition(operative, source, {}),
+      unchangedDestination: window.evaluateWorkflowPostcondition(
+        { ...operative, ...baselineFor(destination) },
+        destination,
+        {}
+      ),
+      trueTransition: window.evaluateWorkflowPostcondition(
+        { ...operative, ...baselineFor(source) },
+        destination,
+        {}
+      ),
+      conflictingDestination: window.evaluateWorkflowPostcondition(
+        { ...anyDestination, ...baselineFor(source) },
+        {
+          ...destination,
+          title: "Active Problems",
+          chunks: [
+            { frameId: 0, chunkId: "active", heading: "Active Problems", text: "Hypertension" },
+            { frameId: 0, chunkId: "operative", heading: "Operative Forms", text: "Current operation" }
+          ]
+        },
+        {}
+      ),
+      anaesthesiaWithoutAsa: window.evaluateWorkflowPostcondition(
+        {
+          kind: "page_matches_contract",
+          contractId: "anaesthesia_clearance",
+          failureReasonCode: "trakcare_anaesthesia_clearance_not_observed",
+          ...baselineFor(source)
+        },
+        {
+          ...destination,
+          title: "Anaesthesia Clearance",
+          chunks: [{ frameId: 0, chunkId: "clearance", heading: "Anaesthesia Clearance", text: "Review" }]
+        },
+        {}
+      )
+    };
+  });
+
+  expect(results.sourceMenuFalsePositive).toEqual({
+    ok: false,
+    reasonCode: "trakcare_operative_forms_not_observed"
+  });
+  expect(results.unchangedDestination).toEqual({
+    ok: false,
+    reasonCode: "workflow_context_stale"
+  });
+  expect(results.trueTransition).toEqual({ ok: true, reasonCode: "" });
+  expect(results.conflictingDestination).toEqual({
+    ok: false,
+    reasonCode: "trakcare_chart_menu_destination_not_observed"
+  });
+  expect(results.anaesthesiaWithoutAsa).toEqual({
+    ok: false,
+    reasonCode: "trakcare_anaesthesia_clearance_not_observed"
+  });
 });
 
 test("Workflow Mode verifies semantic frame-scoped Operative Forms routing postconditions", async ({ extensionContext }) => {
