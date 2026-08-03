@@ -426,11 +426,11 @@ function stoppedRun() {
     profileId: "urolithiasis-v3",
     status: "stopped",
     revision: 1,
-    metadata: {},
+    metadata: { workflowEngine: "contract-v9" },
     records: [{
       ...workflowRecord("record-redacted-001", 0),
       goalState: {
-        version: 8,
+        version: 9,
         currentGoalId: "laboratory.a1c",
         goals: [{ id: "laboratory.a1c", status: "active" }]
       }
@@ -462,6 +462,21 @@ function contractV7RestartRequiredRun() {
       ...workflowRecord("record-redacted-001", 0, "laboratory"),
       goalState: {
         version: 7,
+        currentGoalId: "laboratory.a1c",
+        goals: [{ id: "laboratory.a1c", status: "active" }]
+      }
+    }]
+  };
+}
+
+function contractV8RestartRequiredRun() {
+  return {
+    ...stoppedRun(),
+    metadata: { workflowEngine: "contract-v8" },
+    records: [{
+      ...workflowRecord("record-redacted-001", 0, "laboratory"),
+      goalState: {
+        version: 8,
         currentGoalId: "laboratory.a1c",
         goals: [{ id: "laboratory.a1c", status: "active" }]
       }
@@ -527,9 +542,11 @@ function configureTestState(configuration = {}) {
     ? restartRequiredRun()
     : testState.scenario === "restart-required-v7"
       ? contractV7RestartRequiredRun()
-    : testState.scenario === "restore-stopped" || testState.scenario === "resume"
-      ? stoppedRun()
-      : null;
+      : testState.scenario === "restart-required-v8"
+        ? contractV8RestartRequiredRun()
+        : testState.scenario === "restore-stopped" || testState.scenario === "resume"
+          ? stoppedRun()
+          : null;
   return publicTestState();
 }
 
@@ -653,9 +670,12 @@ const backendServer = http.createServer(async (req, res) => {
       profileId: "urolithiasis-v3",
       status: workbookRun ? "awaiting_first_review" : "active",
       revision: 1,
-      metadata: testState.scenario === "visual-fallback"
-        ? { provider: "openai_signin_codex", model: "gpt-5.6-sol" }
-        : {},
+      metadata: {
+        workflowEngine: "contract-v9",
+        ...(testState.scenario === "visual-fallback"
+          ? { provider: "openai_signin_codex", model: "gpt-5.6-sol" }
+          : {})
+      },
       workflowPolicy: testState.scenario === "visual-fallback"
         ? {
             mode: "read_only",
@@ -774,7 +794,7 @@ const backendServer = http.createServer(async (req, res) => {
       if (testState.workflowPlanCompleted === 1) {
         return json(res, req, 200, step({
           fieldsUpdated: ["Y"],
-          reasonCode: "trakcare_asa_classification_observed",
+          reasonCode: "trakcare_epr_back_observed",
           action: {
             type: "click",
             selector: "#breadcrumbs-back",
@@ -1085,6 +1105,7 @@ function workflowStep(run, { done = true } = {}) {
     done,
     phase: run.records.find(record => record.phase !== "review" && record.phase !== "complete")?.phase || "review",
     action: null,
+    blocked: false,
     blockedActions: [],
     fieldsUpdated: [],
     warnings: [],

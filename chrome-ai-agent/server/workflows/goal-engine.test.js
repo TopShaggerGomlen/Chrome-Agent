@@ -11,7 +11,7 @@ test("contract goal state starts first and later records at the correct Patient 
   workflows.ensureContractGoalState(first);
   workflows.ensureContractGoalState(later);
 
-  assert.equal(first.goalState.version, 8);
+  assert.equal(first.goalState.version, 9);
   assert.equal(workflows.currentContractGoal(first).id, "patient_search.enter_urn");
   assert.equal(workflows.currentContractGoal(later).id, "patient_search.return_to_search");
   assert.match(workflows.currentContractGoal(later).instruction, /Care Provider Review/i);
@@ -38,6 +38,24 @@ test("contract-v5 goal state requires an explicit workflow restart", () => {
       /restart/i.test(error.message)
   );
   assert.equal(record.goalState.version, 5);
+});
+
+test("contract-v8 goal state requires an explicit workflow restart under v9", () => {
+  const record = {
+    id: "legacy-v8",
+    goalState: {
+      version: 8,
+      currentGoalId: "laboratory.a1c",
+      goals: [{ id: "laboratory.a1c", status: "active" }]
+    }
+  };
+
+  assert.throws(
+    () => workflows.ensureContractGoalState(record),
+    error => error?.code === "WORKFLOW_RESTART_REQUIRED" &&
+      /restart/i.test(error.message)
+  );
+  assert.equal(record.goalState.version, 8);
 });
 
 test("completing a contract goal advances once and survives rehydration", () => {

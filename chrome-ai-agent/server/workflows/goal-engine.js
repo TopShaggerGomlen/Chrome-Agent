@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export const CONTRACT_GOAL_VERSION = 8;
+export const CONTRACT_GOAL_VERSION = 9;
 
 const GOAL_INSTRUCTIONS = Object.freeze({
   "patient_search.return_to_search": "Use the top-left main menu and the semantic Care Provider Review control to return to Patient Episode Search. If the URL changes but the pane is stale, request a same-URL repaint.",
@@ -74,6 +74,7 @@ const FAILURE_MESSAGES = Object.freeze({
   trakcare_chart_menu_target_unscoped: "The required chart-menu destination was ambiguous.",
   trakcare_chart_menu_destination_not_observed: "The chart-menu destination did not produce a fresh matching page.",
   trakcare_chart_menu_load_timeout: "The chart-menu destination did not finish loading within 10 seconds.",
+  workflow_asa_navigation_required: "ASA evidence advanced the workflow, but the required EPR navigation step was not available.",
   workflow_goal_page_mismatch: "The current page does not match the active goal.",
   workflow_goal_page_not_observed: "The current page could not be classified for the active goal.",
   workflow_restart_required: "The run uses an older navigation contract and must be restarted.",

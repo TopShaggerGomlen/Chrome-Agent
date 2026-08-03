@@ -249,8 +249,8 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
         queue: "SYN-1001,2026-01-10,deterministic-search"
       })
     }).then(response => response.json());
-    assert.equal(run.metadata.workflowEngine, "contract-v8");
-    assert.equal(run.records[0].goalState.version, 8);
+    assert.equal(run.metadata.workflowEngine, "contract-v9");
+    assert.equal(run.records[0].goalState.version, 9);
     assert.equal(run.records[0].goalState.currentGoalId, "patient_search.enter_urn");
 
     const patientSearchContext = value => ({
@@ -737,7 +737,17 @@ test("ASA completion immediately routes to the chart menu and blocks unknown pag
     assert.equal(missingChartMenu.action, null);
     assert.equal(missingChartMenu.reasonCode, "trakcare_chart_menu_group_not_observed");
     assert.equal(missingChartMenu.allowVisualFallback, false);
+    assert.equal(missingChartMenu.blocked, true);
+    assert.equal(missingChartMenu.completesGoal, false);
     assert.equal(fakeOllama.requestCount(), 0);
+
+    const diagnostics = await fetch(`${server.baseUrl}/workflow-runs/${run.id}/diagnostics.json`, { headers })
+      .then(response => response.json());
+    const lastPlanning = diagnostics.events
+      .filter(event => event.eventType === "workflow_planning")
+      .at(-1);
+    assert.equal(lastPlanning.result, "blocked");
+    assert.equal(lastPlanning.reasonCode, "trakcare_chart_menu_group_not_observed");
   } finally {
     await fakeOllama.close();
     await server.close();

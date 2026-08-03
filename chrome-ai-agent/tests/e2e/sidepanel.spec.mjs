@@ -80,7 +80,7 @@ test("one explicit approval runs a true multi-action batch", async ({ extensionC
   await expect(panel.locator("#agentStateTitle")).toHaveText("Completed");
 });
 
-test("a contract-v8 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
+test("a contract-v9 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "restore-stopped" });
   const panel = await openSidePanelPage(extensionContext);
   await expect(panel.locator("#workflowStatus")).toContainText("Restored local workflow run run-redacted-001");
@@ -104,8 +104,18 @@ test("a contract-v3 workflow is restart-required, cannot be resumed, and offers 
   await expect(panel.locator("#workflowDeleteBtn")).toBeEnabled();
 });
 
-test("a contract-v7 workflow is restart-required instead of being resumed by v8", async ({ extensionContext }) => {
+test("a contract-v7 workflow is restart-required instead of being resumed by v9", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "restart-required-v7" });
+  const panel = await openSidePanelPage(extensionContext);
+
+  await expect(panel.locator("#workflowSummary")).toContainText("Status: restart_required");
+  await expect(panel.locator("#workflowContinueBtn")).toBeHidden();
+  await expect(panel.locator("#workflowStartBtn")).toBeEnabled();
+  await expect(panel.locator("#workflowDeleteBtn")).toBeEnabled();
+});
+
+test("a contract-v8 workflow is restart-required instead of being resumed by v9", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "restart-required-v8" });
   const panel = await openSidePanelPage(extensionContext);
 
   await expect(panel.locator("#workflowSummary")).toContainText("Status: restart_required");

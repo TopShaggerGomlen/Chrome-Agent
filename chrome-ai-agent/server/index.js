@@ -2117,7 +2117,7 @@ app.post("/workflow-runs", async (req, res) => {
         cloudConsentKey: consent.key,
         cloudConsentSaved: consent.saved,
         dataClassification: profile.dataClassification,
-        workflowEngine: "contract-v8",
+        workflowEngine: "contract-v9",
         ...workbookMeta
       }
     });
@@ -2335,17 +2335,28 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         adapter.actionAllowed(profile, action)
       );
       const asaAllowedAction = asaAdapterAllowedActions[0] || null;
+      const asaNavigationBlocked = completedFieldGoal && (
+        !asaNavigationDecision ||
+        asaNavigationDecision.kind === "blocked" ||
+        !["action", "blocked"].includes(asaNavigationDecision.kind) ||
+        (asaNavigationDecision.kind === "action" && !asaAllowedAction)
+      );
+      const asaNavigationReasonCode = asaNavigationBlocked &&
+        asaNavigationDecision?.kind === "action" && !asaAllowedAction
+        ? "workflow_asa_navigation_required"
+        : asaNavigationDecision?.reasonCode ||
+          (completedFieldGoal ? "workflow_asa_navigation_required" : "trakcare_asa_classification_observed");
       saveRecordAudit(record, "deterministic_asa_classification", { fields: fieldsUpdated });
       const validation = assessUrolithiasisReview(record);
       const saved = await workflowStore.save(run);
       workflowDiagnostics.record(run.id, {
         correlationId: requestCorrelationId,
         eventType: "workflow_planning",
-        result: "succeeded",
+        result: asaNavigationBlocked ? "blocked" : "succeeded",
         phase: record.phase,
         recordOrdinal: record.queueIndex,
         planningMode: "deterministic",
-        reasonCode: asaNavigationDecision?.reasonCode || "trakcare_asa_classification_observed",
+        reasonCode: asaNavigationReasonCode,
         actionType: asaAllowedAction?.type || "",
         observedElementCount: page.elements?.length,
         observedFormValueCount: page.formValues?.length
@@ -2355,6 +2366,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         done: false,
         phase: record.phase,
         action: asaAllowedAction,
+        blocked: asaNavigationBlocked,
         blockedActions: [
           ...asaActionValidation.blockedActions,
           ...asaAdapterBlockedActions.map(action => ({
@@ -2367,10 +2379,12 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         planningMode: "deterministic",
         goal: activeGoal?.id || "",
         pageState,
-        reasonCode: asaNavigationDecision?.reasonCode || "trakcare_asa_classification_observed",
+        reasonCode: asaNavigationReasonCode,
         postcondition: asaAllowedAction ? asaNavigationDecision.postcondition : null,
-        completesGoal: asaNavigationDecision ? false : completedFieldGoal,
-        allowVisualFallback: Boolean(asaNavigationDecision?.allowVisualFallback),
+        completesGoal: false,
+        allowVisualFallback: asaNavigationBlocked
+          ? false
+          : Boolean(asaNavigationDecision?.allowVisualFallback),
         correlationId: requestCorrelationId,
         contextCursor: resolvedContext.cursor,
         regionHashCount: resolvedContext.regionHashCount,
@@ -2476,7 +2490,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       workflowDiagnostics.record(run.id, {
         correlationId: requestCorrelationId,
         eventType: "workflow_planning",
-        result: "succeeded",
+        result: plannedDeterministicDecision.kind === "blocked" ? "blocked" : "succeeded",
         phase: record.phase,
         recordOrdinal: record.queueIndex,
         actionType: allowedAction?.type || "",
@@ -2497,6 +2511,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         done: false,
         phase: record.phase,
         action: allowedAction,
+        blocked: plannedDeterministicDecision.kind === "blocked",
         blockedActions: [
           ...actionValidation.blockedActions,
           ...adapterBlockedActions.map(action => ({ action, reason: `The ${adapter.id} adapter blocked this action.` }))

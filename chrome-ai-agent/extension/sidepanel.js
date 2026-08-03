@@ -106,7 +106,7 @@ const permissionOnboardingCloseBtn = document.getElementById("permissionOnboardi
 const permissionOnboardingAckBtn = document.getElementById("permissionOnboardingAckBtn");
 
 const API_BASE = "http://127.0.0.1:3000";
-const WORKFLOW_GOAL_CONTRACT_VERSION = 8;
+const WORKFLOW_GOAL_CONTRACT_VERSION = 9;
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 512 * 1024;
 const MAX_ATTACHMENT_CHARS = 12000;
@@ -2021,8 +2021,8 @@ function workflowVisualFallbackStateKey(record, snapshot) {
 function deterministicStepNeedsPause(step) {
   return step?.planningMode === "deterministic" &&
     !step.action &&
-    !step.fieldsUpdated?.length &&
-    step.allowVisualFallback === false;
+    step.allowVisualFallback === false &&
+    (step.blocked === true || !step.fieldsUpdated?.length);
 }
 
 function workflowStepNeedsVisualFallback(step, record, snapshot) {
@@ -2067,6 +2067,7 @@ function workflowPostconditionMessage(reasonCode) {
     trakcare_chart_menu_target_unscoped: "Workflow paused: the required chart-menu destination was ambiguous.",
     trakcare_chart_menu_destination_not_observed: "Workflow paused: the chart-menu destination did not produce a fresh matching page.",
     trakcare_chart_menu_load_timeout: "Workflow paused: the chart-menu destination did not finish loading within 10 seconds.",
+    workflow_asa_navigation_required: "Workflow paused: ASA completion requires a verified return to EPR before continuing.",
     workflow_goal_page_mismatch: "Workflow paused: the current page does not match the active goal.",
     workflow_goal_page_not_observed: "Workflow paused: the current page could not be classified for the active goal.",
     workflow_action_stale_context: "Workflow paused: the page changed while the action was being applied.",
@@ -2115,6 +2116,7 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "trakcare_chart_menu_target_unscoped",
     "trakcare_chart_menu_destination_not_observed",
     "trakcare_chart_menu_load_timeout",
+    "workflow_asa_navigation_required",
     "workflow_goal_page_mismatch",
     "workflow_goal_page_not_observed",
     "trakcare_active_problems_not_observed",
