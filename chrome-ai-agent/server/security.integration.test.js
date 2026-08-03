@@ -1173,6 +1173,7 @@ test("workflow routes use the provider driver contract, strict action protocol, 
     assert.equal(diagnostics.outputTokens, 3);
     assert.ok(diagnostics.cacheHits >= 0);
     assert.match(diagnostics.runId, /^sha256:/);
+    assert.equal("providerTraces" in diagnostics, false);
     const diagnosticsExportResponse = await fetch(
       `${server.baseUrl}/workflow-runs/${run.id}/diagnostics.json`,
       { headers }
@@ -1182,6 +1183,12 @@ test("workflow routes use the provider driver contract, strict action protocol, 
     const diagnosticsExport = await diagnosticsExportResponse.json();
     assert.equal(diagnosticsExport.schemaVersion, 1);
     assert.ok(diagnosticsExport.events.length);
+    assert.equal(diagnosticsExport.providerTraces.sensitive, true);
+    assert.match(diagnosticsExport.providerTraces.warning, /raw provider prompts and responses/i);
+    assert.equal(diagnosticsExport.providerTraces.items.length, 1);
+    assert.match(diagnosticsExport.providerTraces.items[0].request.input, /patient_search\.enter_urn/);
+    assert.match(diagnosticsExport.providerTraces.items[0].response.raw, /Observed/);
+    assert.equal(diagnosticsExport.providerTraces.items[0].response.parsed.action, null);
     assert.equal(JSON.stringify(diagnosticsExport).includes("12345"), false);
 
     const hostileEventResponse = await fetch(`${server.baseUrl}/workflow-runs/${run.id}/diagnostics/events`, {

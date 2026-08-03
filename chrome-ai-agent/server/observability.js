@@ -98,6 +98,53 @@ function fingerprint(value) {
   return `sha256:${createHash("sha256").update(String(value)).digest("hex").slice(0, 16)}`;
 }
 
+function cloneJson(value) {
+  if (value === undefined) return null;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return null;
+  }
+}
+
+function rawText(value) {
+  return value === undefined || value === null ? "" : String(value);
+}
+
+export function sanitizeProviderTrace(input = {}) {
+  const request = input.request && typeof input.request === "object" ? input.request : {};
+  const response = input.response && typeof input.response === "object" ? input.response : {};
+  const inputError = input.error && typeof input.error === "object" ? input.error : null;
+  return {
+    timestamp: safeTimestamp(),
+    correlationId: safeCorrelationId(input.correlationId),
+    phase: allowedValue(input.phase, ALLOWED_PHASES),
+    activeGoalId: safeToken(input.activeGoalId),
+    pageStateId: safeToken(input.pageStateId),
+    provider: allowedValue(input.provider, ALLOWED_PROVIDERS),
+    model: fingerprint(input.model),
+    providerRequestId: fingerprint(input.providerRequestId),
+    latencyMs: finiteNumber(input.latencyMs),
+    inputTokens: finiteNumber(input.inputTokens),
+    outputTokens: finiteNumber(input.outputTokens),
+    request: {
+      instructions: rawText(request.instructions),
+      input: rawText(request.input),
+      combinedPrompt: rawText(request.combinedPrompt),
+      visualContext: cloneJson(request.visualContext)
+    },
+    response: {
+      raw: rawText(response.raw),
+      output: cloneJson(response.output),
+      parsed: cloneJson(response.parsed)
+    },
+    error: inputError ? {
+      name: safeToken(inputError.name, 80),
+      message: rawText(inputError.message).slice(0, 4000)
+    } : null
+  };
+}
+
 export function correlationId() {
   return randomUUID();
 }
@@ -139,10 +186,25 @@ export function sanitizeDiagnosticEvent(input = {}) {
 }
 
 export class DiagnosticsRegistry {
-  constructor({ maxEventsPerRun = 500, maxRuns = 100 } = {}) {
+  constructor({ maxEventsPerRun = 500, maxRuns = 100, maxProviderTracesPerRun = 100 } = {}) {
     this.maxEventsPerRun = maxEventsPerRun;
     this.maxRuns = maxRuns;
+    this.maxProviderTracesPerRun = maxProviderTracesPerRun;
     this.runs = new Map();
+    this.traceRuns = new Map();
+  }
+
+  pruneRuns() {
+    while (this.runs.size > this.maxRuns) {
+      const oldestRunId = this.runs.keys().next().value;
+      this.runs.delete(oldestRunId);
+      this.traceRuns.delete(oldestRunId);
+    }
+    while (this.traceRuns.size > this.maxRuns) {
+      const oldestRunId = this.traceRuns.keys().next().value;
+      this.traceRuns.delete(oldestRunId);
+      this.runs.delete(oldestRunId);
+    }
   }
 
   record(runId, event) {
@@ -152,7 +214,18 @@ export class DiagnosticsRegistry {
     const sanitized = sanitizeDiagnosticEvent(event);
     events.push(sanitized);
     this.runs.set(key, events.slice(-this.maxEventsPerRun));
-    while (this.runs.size > this.maxRuns) this.runs.delete(this.runs.keys().next().value);
+    this.pruneRuns();
+    return sanitized;
+  }
+
+  recordProviderTrace(runId, trace) {
+    const key = safeToken(runId);
+    if (!key) return null;
+    const traces = this.traceRuns.get(key) || [];
+    const sanitized = sanitizeProviderTrace(trace);
+    traces.push(sanitized);
+    this.traceRuns.set(key, traces.slice(-this.maxProviderTracesPerRun));
+    this.pruneRuns();
     return sanitized;
   }
 
@@ -198,7 +271,13 @@ export class DiagnosticsRegistry {
     return (this.runs.get(safeToken(runId)) || []).map(event => ({ ...event }));
   }
 
+  providerTraces(runId) {
+    return (this.traceRuns.get(safeToken(runId)) || []).map(trace => cloneJson(trace));
+  }
+
   delete(runId) {
-    this.runs.delete(safeToken(runId));
+    const key = safeToken(runId);
+    this.runs.delete(key);
+    this.traceRuns.delete(key);
   }
 }

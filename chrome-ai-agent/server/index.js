@@ -1812,6 +1812,14 @@ async function callSelectedProviderJson({ provider, instructions, input, setting
   return { ...result, raw: result.raw || JSON.stringify(result.output), warnings: result.warnings || [] };
 }
 
+function providerPromptForTrace({ provider, instructions, input, responseFormat }) {
+  if (provider !== "openai_signin_codex") return "";
+  const schemaPrompt = responseFormat?.schema ? `\nJSON Schema:\n${JSON.stringify(responseFormat.schema)}` : "";
+  const constrainedInstructions = `${instructions}\nReturn only valid JSON. No markdown.${schemaPrompt}`;
+  const codexDriverPrompt = `${constrainedInstructions}\n\n${input}`.slice(0, 30000);
+  return `\n\n${codexDriverPrompt}\n\nReturn only the JSON object. No markdown.`.slice(0, 30000);
+}
+
 function sendSse(res, event, data) {
   res.write(`event: ${event}\n`);
   res.write(`data: ${JSON.stringify(data || {})}\n\n`);
@@ -2256,6 +2264,8 @@ app.post("/workflow-runs/:runId/records/:recordId/goals/:goalId/outcome", async 
 app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
   const requestCorrelationId = correlationId();
   const startedAt = Date.now();
+  let providerTrace = null;
+  let providerTraceRecorded = false;
   const providerAbortController = new AbortController();
   req.once("aborted", () => providerAbortController.abort());
   res.once("close", () => {
@@ -2534,6 +2544,28 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       redactIdentifiers: providerNeedsWorkflowConsent(settings.provider),
       visualContext
     });
+    providerTrace = {
+      correlationId: requestCorrelationId,
+      phase: record.phase,
+      activeGoalId: activeGoal?.id || "",
+      pageStateId: pageState?.id || "",
+      provider: settings.provider,
+      model: modelForSettings(settings),
+      request: {
+        instructions,
+        input,
+        combinedPrompt: providerPromptForTrace({
+          provider: settings.provider,
+          instructions,
+          input,
+          responseFormat: WORKFLOW_RESPONSE_FORMAT
+        }),
+        visualContext: visualContext ? {
+          captureId: visualContext.captureId || "",
+          tileCount: visualContext.tiles.length
+        } : null
+      }
+    };
     workflowDiagnostics.record(run.id, {
       correlationId: requestCorrelationId,
       eventType: "provider_request",
@@ -2558,6 +2590,20 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       responseFormat: WORKFLOW_RESPONSE_FORMAT
     });
     const parsed = providerResult.output && typeof providerResult.output === "object" ? providerResult.output : extractJson(providerResult.raw);
+    workflowDiagnostics.recordProviderTrace(run.id, {
+      ...providerTrace,
+      model: providerResult.model || providerTrace.model,
+      providerRequestId: providerResult.requestId,
+      latencyMs: providerResult.latencyMs,
+      inputTokens: providerResult.usage?.inputTokens,
+      outputTokens: providerResult.usage?.outputTokens,
+      response: {
+        raw: providerResult.raw,
+        output: providerResult.output,
+        parsed
+      }
+    });
+    providerTraceRecorded = true;
     if (!parsed) throw new Error("The model did not return a valid workflow response.");
     let proposedAction = assertSingleWorkflowAction(parsed);
     const traversalExtraction = traversal?.kind === "observe" || traversal?.kind === "finalize";
@@ -2682,6 +2728,16 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       run: workflowRunPayload(saved)
     });
   } catch (error) {
+    if (providerTrace && !providerTraceRecorded) {
+      workflowDiagnostics.recordProviderTrace(req.params.runId, {
+        ...providerTrace,
+        providerRequestId: error?.requestId,
+        error: {
+          name: error?.name,
+          message: error?.message
+        }
+      });
+    }
     workflowDiagnostics.record(req.params.runId, {
       correlationId: requestCorrelationId,
       eventType: "provider_error",
@@ -2771,7 +2827,12 @@ app.get("/workflow-runs/:runId/diagnostics.json", async (req, res) => {
         },
         summary,
         records,
-        events: workflowDiagnostics.events(run.id)
+        events: workflowDiagnostics.events(run.id),
+        providerTraces: {
+          sensitive: true,
+          warning: "Contains raw provider prompts and responses and may include page or patient data.",
+          items: workflowDiagnostics.providerTraces(run.id)
+        }
       }, null, 2));
   } catch {
     res.status(404).json({ error: "Workflow run was not found." });
