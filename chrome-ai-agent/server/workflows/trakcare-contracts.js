@@ -22,6 +22,7 @@ export const TRAKCARE_CONTRACT_SET = Object.freeze({
     }),
     laboratory_results: Object.freeze({
       titleIncludes: Object.freeze(["Laboratory Results"]),
+      titleIncludesAny: Object.freeze(["Lab Results - All Episode", "Lab Results - All Episodes"]),
     }),
     test_set_results: Object.freeze({
       titleIncludes: Object.freeze(["Test Set Results"]),
@@ -53,6 +54,7 @@ export const TRAKCARE_CONTRACT_SET = Object.freeze({
     }),
     all_meds: Object.freeze({
       titleIncludes: Object.freeze(["All Meds"]),
+      titleIncludesAny: Object.freeze(["Medication Summary"]),
     }),
     pacs_viewer: Object.freeze({
       titleIncludesAny: Object.freeze(["PACS", "XERO"]),

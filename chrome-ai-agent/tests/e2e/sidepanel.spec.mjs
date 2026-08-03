@@ -80,7 +80,7 @@ test("one explicit approval runs a true multi-action batch", async ({ extensionC
   await expect(panel.locator("#agentStateTitle")).toHaveText("Completed");
 });
 
-test("a contract-v7 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
+test("a contract-v8 stopped workflow run is restored and remains resumable after reload", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "restore-stopped" });
   const panel = await openSidePanelPage(extensionContext);
   await expect(panel.locator("#workflowStatus")).toContainText("Restored local workflow run run-redacted-001");
@@ -96,6 +96,16 @@ test("a contract-v7 stopped workflow run is restored and remains resumable after
 
 test("a contract-v3 workflow is restart-required, cannot be resumed, and offers a fresh start", async ({ extensionContext }) => {
   await configureTestBackend({ scenario: "restart-required" });
+  const panel = await openSidePanelPage(extensionContext);
+
+  await expect(panel.locator("#workflowSummary")).toContainText("Status: restart_required");
+  await expect(panel.locator("#workflowContinueBtn")).toBeHidden();
+  await expect(panel.locator("#workflowStartBtn")).toBeEnabled();
+  await expect(panel.locator("#workflowDeleteBtn")).toBeEnabled();
+});
+
+test("a contract-v7 workflow is restart-required instead of being resumed by v8", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "restart-required-v7" });
   const panel = await openSidePanelPage(extensionContext);
 
   await expect(panel.locator("#workflowSummary")).toContainText("Status: restart_required");
@@ -349,6 +359,33 @@ test("Workflow Mode opens EPR from the top Episode List row and reaches Active P
   const state = await readTestBackendState();
   expect(state.workflowPlanCompleted).toBe(3);
   expect(state.workflowGoalOutcomeCalls).toBe(2);
+});
+
+test("Workflow Mode routes from ASA through the chart menu and verifies the changed destination", async ({ extensionContext }) => {
+  await configureTestBackend({ scenario: "chart-menu-navigation" });
+  const target = await extensionContext.newPage();
+  const panel = await openSidePanelPage(extensionContext);
+  await target.goto(`${fixtureOrigin}/trakcare/chartbook?section=workflow-clearance&urn=SYN-1001&workflowChartMenu=1`);
+  await target.bringToFront();
+
+  await panel.evaluate(() => {
+    document.querySelector("#workflowQueue").value = "SYN-1001,2026-01-15";
+    document.querySelector("#workflowStartBtn").click();
+  });
+
+  await target.waitForURL(/section=workflow-laboratory/, { timeout: 30000 });
+  await expect(target.locator("h2")).toHaveText("Lab Results - All Episodes");
+  await expect(panel.locator("#workflowStatus")).toContainText("Patient is ready for review", { timeout: 30000 });
+  const clicks = await target.evaluate(() => ({
+    back: sessionStorage.getItem("workflowBackClicks"),
+    group: sessionStorage.getItem("workflowLabGroupClicks"),
+    target: sessionStorage.getItem("workflowLabTargetClicks")
+  }));
+  expect(clicks).toEqual({ back: "1", group: "1", target: "1" });
+  const state = await readTestBackendState();
+  expect(state.workflowPlanCompleted).toBe(4);
+  expect(state.workflowGoalOutcomeCalls).toBe(0);
+  expect(state.workflowVisualPlanCount).toBe(0);
 });
 
 test("Workflow Mode pauses without trying another episode when the top-row menu is unavailable", async ({ extensionContext }) => {
@@ -825,6 +862,152 @@ test("Workflow Mode verifies semantic frame-scoped Operative Forms routing postc
     reasonCode: "trakcare_operative_forms_not_observed"
   });
   expect(results.operativeFormsDestination).toEqual({ ok: true, reasonCode: "" });
+});
+
+test("Workflow Mode requires deterministic chart-menu controls and a fresh structural destination", async ({ extensionContext }) => {
+  const panel = await openSidePanelPage(extensionContext);
+  const results = await panel.evaluate(() => {
+    const source = {
+      url: "https://fixture.invalid/anaesthesia-clearance",
+      title: "Anaesthesia Clearance",
+      text: "ASA Classification",
+      chunks: [{ chunkId: "clearance", heading: "Anaesthesia Clearance", text: "ASA Classification" }],
+      elements: []
+    };
+    const group = {
+      ...source,
+      elements: [{
+        tag: "a",
+        role: "treeitem",
+        ariaLabel: "Laboratory Has Data. Press Enter to Expand Sub Menus",
+        visible: true,
+        enabled: true,
+        disabled: false
+      }]
+    };
+    const duplicateGroup = {
+      ...group,
+      elements: [
+        ...group.elements,
+        { ...group.elements[0], selector: "#laboratory-copy" }
+      ]
+    };
+    const submenu = {
+      ...group,
+      elements: [{
+        ...group.elements[0],
+        ariaLabel: "Laboratory Has Data. Press Enter to Collapse Sub Menus"
+      }, {
+        tag: "a",
+        role: "treeitem",
+        ariaLabel: "Lab Results - All Episodes Has Data",
+        visible: true,
+        enabled: true,
+        disabled: false
+      }]
+    };
+    const duplicateTarget = {
+      ...submenu,
+      elements: [
+        ...submenu.elements,
+        { ...submenu.elements[1], selector: "#lab-results-copy" }
+      ]
+    };
+    const destination = {
+      url: "https://fixture.invalid/laboratory-results",
+      title: "Laboratory Results",
+      text: "",
+      chunks: [{ chunkId: "results", heading: "Laboratory Results", text: "Specimen results" }],
+      elements: []
+    };
+    const postcondition = {
+      kind: "trakcare_chart_menu_destination_observed",
+      destinationContracts: ["laboratory_results"],
+      titleTerms: [["Laboratory Results"]],
+      previousFingerprint: window.workflowObservationFingerprint(source),
+      failureReasonCode: "trakcare_chart_menu_destination_not_observed"
+    };
+    return {
+      missingGroup: window.evaluateWorkflowPostcondition(
+        { kind: "trakcare_chart_menu_group_observed", group: "laboratory" },
+        source,
+        {}
+      ),
+      duplicateGroup: window.evaluateWorkflowPostcondition(
+        { kind: "trakcare_chart_menu_group_observed", group: "laboratory" },
+        duplicateGroup,
+        {}
+      ),
+      observedGroup: window.evaluateWorkflowPostcondition(
+        { kind: "trakcare_chart_menu_group_observed", group: "laboratory" },
+        group,
+        {}
+      ),
+      missingTarget: window.evaluateWorkflowPostcondition(
+        { kind: "trakcare_chart_submenu_observed", group: "laboratory", target: "lab results - all episode" },
+        group,
+        {}
+      ),
+      observedSubmenu: window.evaluateWorkflowPostcondition(
+        { kind: "trakcare_chart_submenu_observed", group: "laboratory", target: "lab results - all episode" },
+        submenu,
+        {}
+      ),
+      duplicateTarget: window.evaluateWorkflowPostcondition(
+        { kind: "trakcare_chart_submenu_observed", group: "laboratory", target: "lab results - all episode" },
+        duplicateTarget,
+        {}
+      ),
+      unchangedDestination: window.evaluateWorkflowPostcondition(postcondition, source, {}),
+      changedWrongDestination: window.evaluateWorkflowPostcondition(postcondition, {
+        ...destination,
+        title: "Patient Summary",
+        chunks: [{ chunkId: "summary", heading: "Patient Summary", text: "Laboratory Results" }]
+      }, {}),
+      destination: window.evaluateWorkflowPostcondition(postcondition, destination, {}),
+      groupCdpFallback: window.workflowPostconditionAllowsCdpFallback({ kind: "trakcare_chart_menu_group_observed" }),
+      submenuCdpFallback: window.workflowPostconditionAllowsCdpFallback({ kind: "trakcare_chart_submenu_observed" }),
+      destinationCdpFallback: window.workflowPostconditionAllowsCdpFallback(postcondition),
+      submenuTimeoutReason: window.workflowPostconditionTimeoutReason(
+        { kind: "trakcare_chart_submenu_observed" },
+        "workflow_destination_not_opened"
+      ),
+      destinationNeedsFreshContext: window.workflowPostconditionRequiresFreshContext(postcondition)
+    };
+  });
+
+  expect(results.missingGroup).toEqual({
+    ok: false,
+    reasonCode: "trakcare_chart_menu_group_not_observed"
+  });
+  expect(results.duplicateGroup).toEqual({
+    ok: false,
+    reasonCode: "trakcare_chart_menu_group_unscoped"
+  });
+  expect(results.observedGroup).toEqual({ ok: true, reasonCode: "" });
+  expect(results.missingTarget).toEqual({
+    ok: false,
+    reasonCode: "trakcare_chart_menu_target_not_observed"
+  });
+  expect(results.observedSubmenu).toEqual({ ok: true, reasonCode: "" });
+  expect(results.duplicateTarget).toEqual({
+    ok: false,
+    reasonCode: "trakcare_chart_menu_target_unscoped"
+  });
+  expect(results.unchangedDestination).toEqual({
+    ok: false,
+    reasonCode: "trakcare_chart_menu_destination_not_observed"
+  });
+  expect(results.changedWrongDestination).toEqual({
+    ok: false,
+    reasonCode: "trakcare_chart_menu_destination_not_observed"
+  });
+  expect(results.destination).toEqual({ ok: true, reasonCode: "" });
+  expect(results.groupCdpFallback).toBe(false);
+  expect(results.submenuCdpFallback).toBe(false);
+  expect(results.destinationCdpFallback).toBe(false);
+  expect(results.submenuTimeoutReason).toBe("trakcare_chart_menu_load_timeout");
+  expect(results.destinationNeedsFreshContext).toBe(true);
 });
 
 test("Active Problems page advancement requires a scoped structural change", async ({ extensionContext }) => {

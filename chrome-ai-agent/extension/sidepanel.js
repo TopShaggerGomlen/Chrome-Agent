@@ -106,7 +106,7 @@ const permissionOnboardingCloseBtn = document.getElementById("permissionOnboardi
 const permissionOnboardingAckBtn = document.getElementById("permissionOnboardingAckBtn");
 
 const API_BASE = "http://127.0.0.1:3000";
-const WORKFLOW_GOAL_CONTRACT_VERSION = 7;
+const WORKFLOW_GOAL_CONTRACT_VERSION = 8;
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 512 * 1024;
 const MAX_ATTACHMENT_CHARS = 12000;
@@ -1769,6 +1769,51 @@ function exactOperativeFormsControls(snapshot) {
   });
 }
 
+function workflowChartMenuNameVariants(value) {
+  const normalizedValue = activeProblemsNormalized(value);
+  const variants = new Set([normalizedValue]);
+  if (normalizedValue.endsWith(" episode")) variants.add(`${normalizedValue}s`);
+  return [...variants].filter(Boolean);
+}
+
+function workflowChartMenuControlValues(element) {
+  return [...new Set([
+    element?.ariaLabel,
+    element?.label,
+    element?.text,
+    element?.valueText,
+    element?.name
+  ].map(activeProblemsNormalized).filter(Boolean))];
+}
+
+function workflowChartMenuControlMatches(element, accessibleName) {
+  const role = activeProblemsNormalized(element?.role);
+  const tag = activeProblemsNormalized(element?.tag);
+  const supportedControl = ["button", "link", "menuitem", "treeitem", "tab"].includes(role) ||
+    ["a", "button", "input"].includes(tag);
+  const expectedNames = workflowChartMenuNameVariants(accessibleName);
+  return supportedControl && element?.visible !== false && element?.enabled !== false && !element?.disabled &&
+    workflowChartMenuControlValues(element).some(value => expectedNames.some(expected =>
+      value === expected ||
+      value.startsWith(`${expected} has data`) ||
+      value.startsWith(`${expected} selected`) ||
+      value.startsWith(`${expected} loading`) ||
+      value.startsWith(`${expected}.`)
+    ));
+}
+
+function workflowChartMenuControls(snapshot, accessibleName) {
+  return (snapshot?.elements || []).filter(element =>
+    workflowChartMenuControlMatches(element, accessibleName));
+}
+
+function workflowChartMenuStructuralText(snapshot) {
+  return [
+    snapshot?.title,
+    ...(snapshot?.chunks || []).map(chunk => chunk?.heading)
+  ].map(activeProblemsNormalized).filter(Boolean).join(" ");
+}
+
 function anaesthesiaClearanceObserved(snapshot) {
   const values = [
     ...(snapshot?.elements || []).flatMap(element => [element?.label, element?.ariaLabel, element?.name]),
@@ -2015,6 +2060,15 @@ function workflowPostconditionMessage(reasonCode) {
     trakcare_anaesthesia_clearance_not_observed: "Workflow paused: the selected Anaesthesia Clearance page was not observed.",
     trakcare_anaesthesia_clearance_row_not_resolved: "Workflow paused: no unique Anaesthesia Clearance row on or before surgery could be selected safely.",
     trakcare_asa_not_found_after_clearance_review: "Workflow paused: ASA Classification was not found after reviewing Anaesthesia Clearance.",
+    trakcare_epr_back_unscoped: "Workflow paused: Back to EPR was not uniquely observable before opening the next chart menu.",
+    trakcare_chart_menu_group_not_observed: "Workflow paused: the required chart-menu group was not uniquely observable.",
+    trakcare_chart_menu_group_unscoped: "Workflow paused: the required chart-menu group was ambiguous.",
+    trakcare_chart_menu_target_not_observed: "Workflow paused: the required chart-menu destination was not uniquely observable.",
+    trakcare_chart_menu_target_unscoped: "Workflow paused: the required chart-menu destination was ambiguous.",
+    trakcare_chart_menu_destination_not_observed: "Workflow paused: the chart-menu destination did not produce a fresh matching page.",
+    trakcare_chart_menu_load_timeout: "Workflow paused: the chart-menu destination did not finish loading within 10 seconds.",
+    workflow_goal_page_mismatch: "Workflow paused: the current page does not match the active goal.",
+    workflow_goal_page_not_observed: "Workflow paused: the current page could not be classified for the active goal.",
     workflow_action_stale_context: "Workflow paused: the page changed while the action was being applied.",
     workflow_action_stale_target: "Workflow paused: the action target changed before it could be applied.",
     workflow_action_frame_inaccessible: "Workflow paused: the planned frame was no longer accessible.",
@@ -2054,6 +2108,15 @@ function workflowFailureDetails(record, step, outcome, attempt = 1) {
     "trakcare_operative_forms_submenu_load_timeout",
     "trakcare_anaesthesia_clearance_not_observed",
     "trakcare_anaesthesia_clearance_row_not_resolved",
+    "trakcare_epr_back_unscoped",
+    "trakcare_chart_menu_group_not_observed",
+    "trakcare_chart_menu_group_unscoped",
+    "trakcare_chart_menu_target_not_observed",
+    "trakcare_chart_menu_target_unscoped",
+    "trakcare_chart_menu_destination_not_observed",
+    "trakcare_chart_menu_load_timeout",
+    "workflow_goal_page_mismatch",
+    "workflow_goal_page_not_observed",
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",
@@ -2113,6 +2176,52 @@ function evaluateWorkflowPostcondition(postcondition, snapshot, record) {
     return observed
       ? { ok: true, reasonCode: "" }
       : { ok: false, reasonCode: "trakcare_operative_forms_not_observed" };
+  }
+  if (postcondition.kind === "trakcare_chart_menu_group_observed") {
+    const controls = workflowChartMenuControls(snapshot, postcondition.group);
+    if (controls.length === 1) return { ok: true, reasonCode: "" };
+    return {
+      ok: false,
+      reasonCode: controls.length > 1
+        ? "trakcare_chart_menu_group_unscoped"
+        : "trakcare_chart_menu_group_not_observed"
+    };
+  }
+  if (postcondition.kind === "trakcare_chart_submenu_observed") {
+    const groups = workflowChartMenuControls(snapshot, postcondition.group);
+    const targets = workflowChartMenuControls(snapshot, postcondition.target);
+    if (groups.length !== 1) {
+      return {
+        ok: false,
+        reasonCode: groups.length > 1
+          ? "trakcare_chart_menu_group_unscoped"
+          : "trakcare_chart_menu_group_not_observed"
+      };
+    }
+    if (targets.length !== 1) {
+      return {
+        ok: false,
+        reasonCode: targets.length > 1
+          ? "trakcare_chart_menu_target_unscoped"
+          : "trakcare_chart_menu_target_not_observed"
+      };
+    }
+    return { ok: true, reasonCode: "" };
+  }
+  if (postcondition.kind === "trakcare_chart_menu_destination_observed") {
+    const changed = workflowObservationFingerprint(snapshot) !==
+      String(postcondition.previousFingerprint || "");
+    const structuralText = workflowChartMenuStructuralText(snapshot);
+    const matched = (postcondition.titleTerms || []).some(group =>
+      Array.isArray(group) && group.length && group.every(term =>
+        structuralText.includes(activeProblemsNormalized(term))));
+    return changed && matched
+      ? { ok: true, reasonCode: "" }
+      : {
+        ok: false,
+        reasonCode: postcondition.failureReasonCode ||
+          "trakcare_chart_menu_destination_not_observed"
+      };
   }
   if (postcondition.kind === "page_matches_contract") {
     const expectedTitle = {
@@ -2230,17 +2339,35 @@ function workflowPostActionDelayMs(postcondition) {
 }
 
 function workflowPostconditionAllowsCdpFallback(postcondition) {
-  return postcondition?.kind !== "trakcare_operative_forms_control_observed";
+  return ![
+    "trakcare_operative_forms_control_observed",
+    "trakcare_chart_menu_group_observed",
+    "trakcare_chart_submenu_observed",
+    "trakcare_chart_menu_destination_observed"
+  ].includes(postcondition?.kind);
 }
 
 function workflowPostconditionTimeoutReason(postcondition, fallbackReasonCode) {
-  return postcondition?.kind === "trakcare_operative_forms_control_observed"
-    ? "trakcare_operative_forms_submenu_load_timeout"
-    : fallbackReasonCode;
+  if (postcondition?.kind === "trakcare_operative_forms_control_observed") {
+    return "trakcare_operative_forms_submenu_load_timeout";
+  }
+  if ([
+    "trakcare_chart_menu_group_observed",
+    "trakcare_chart_submenu_observed",
+    "trakcare_chart_menu_destination_observed"
+  ].includes(postcondition?.kind)) {
+    return "trakcare_chart_menu_load_timeout";
+  }
+  return fallbackReasonCode;
 }
 
 function workflowPostconditionRequiresFreshContext(postcondition) {
-  return postcondition?.kind === "trakcare_operative_forms_control_observed" ||
+  return [
+    "trakcare_operative_forms_control_observed",
+    "trakcare_chart_menu_group_observed",
+    "trakcare_chart_submenu_observed",
+    "trakcare_chart_menu_destination_observed"
+  ].includes(postcondition?.kind) ||
     (postcondition?.kind === "page_matches_contract" &&
       postcondition?.contractId === "active_problems");
 }
@@ -2684,6 +2811,15 @@ async function runWorkflowLoop() {
     "trakcare_operative_forms_submenu_load_timeout",
     "trakcare_anaesthesia_clearance_not_observed",
     "trakcare_anaesthesia_clearance_row_not_resolved",
+    "trakcare_epr_back_unscoped",
+    "trakcare_chart_menu_group_not_observed",
+    "trakcare_chart_menu_group_unscoped",
+    "trakcare_chart_menu_target_not_observed",
+    "trakcare_chart_menu_target_unscoped",
+    "trakcare_chart_menu_destination_not_observed",
+    "trakcare_chart_menu_load_timeout",
+    "workflow_goal_page_mismatch",
+    "workflow_goal_page_not_observed",
     "trakcare_active_problems_not_observed",
     "trakcare_active_problems_paginator_unscoped",
     "trakcare_active_problems_page_unchanged",

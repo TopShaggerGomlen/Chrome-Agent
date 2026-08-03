@@ -11,7 +11,7 @@ test("contract goal state starts first and later records at the correct Patient 
   workflows.ensureContractGoalState(first);
   workflows.ensureContractGoalState(later);
 
-  assert.equal(first.goalState.version, 7);
+  assert.equal(first.goalState.version, 8);
   assert.equal(workflows.currentContractGoal(first).id, "patient_search.enter_urn");
   assert.equal(workflows.currentContractGoal(later).id, "patient_search.return_to_search");
   assert.match(workflows.currentContractGoal(later).instruction, /Care Provider Review/i);
@@ -136,13 +136,22 @@ test("Active Problems evidence waits for exhausted traversal before completing",
   }
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.active_problems");
 
-  assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"], { traversalComplete: false }), false);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"], {
+    pageStateId: "active_problems",
+    traversalComplete: false
+  }), false);
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.active_problems");
   assert.deepEqual(workflows.currentContractGoal(record).resolvedFieldIds, ["K", "M"]);
 
-  assert.equal(workflows.recordContractFieldEvidence(record, ["N", "V", "W"], { traversalComplete: false }), false);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["N", "V", "W"], {
+    pageStateId: "active_problems",
+    traversalComplete: false
+  }), false);
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.active_problems");
-  assert.equal(workflows.recordContractFieldEvidence(record, [], { traversalComplete: true }), true);
+  assert.equal(workflows.recordContractFieldEvidence(record, [], {
+    pageStateId: "active_problems",
+    traversalComplete: true
+  }), true);
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
   assert.throws(() => workflows.recordContractFieldEvidence(record, ["AA"]), /not part of active goal/i);
 });
@@ -183,9 +192,13 @@ test("verified Operative Forms navigation preserves Anaesthesia Comments until f
     }
   }
 
-  assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"]), false);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["K", "M"], {
+    pageStateId: "anaesthesia_clearance"
+  }), false);
   assert.equal(workflows.currentContractGoal(record).id, "comorbidities.anaesthesia_comments");
-  assert.equal(workflows.recordContractFieldEvidence(record, ["N"]), false);
+  assert.equal(workflows.recordContractFieldEvidence(record, ["N"], {
+    pageStateId: "anaesthesia_clearance"
+  }), false);
   record.fields = { Y: { status: "found", value: 3 } };
   assert.equal(workflows.recordContractFieldEvidence(record, ["Y"], {
     pageStateId: "anaesthesia_clearance"
@@ -266,6 +279,40 @@ test("Anaesthesia evidence cannot complete from Operative Forms or unresolved AS
   assert.equal(workflows.currentContractGoal(record).id, "laboratory.a1c");
 });
 
+test("page-bound field evidence cannot complete a goal from a mismatched page", () => {
+  const record = {
+    id: "wrong-page-field-evidence",
+    queueIndex: 0,
+    phase: "queued",
+    fields: { L: { status: "found", value: "6.4" } }
+  };
+  workflows.ensureContractGoalState(record);
+  while (workflows.currentContractGoal(record)?.id !== "laboratory.a1c") {
+    workflows.completeContractGoal(record, workflows.currentContractGoal(record).id, { method: "test" });
+  }
+
+  assert.equal(workflows.recordContractFieldEvidence(record, ["L"], {
+    pageStateId: "anaesthesia_clearance"
+  }), false);
+  assert.equal(workflows.currentContractGoal(record).id, "laboratory.a1c");
+});
+
+test("page-bound field evidence cannot complete a goal without a classified page", () => {
+  const record = {
+    id: "unknown-page-field-evidence",
+    queueIndex: 0,
+    phase: "queued",
+    fields: { L: { status: "found", value: "6.4" } }
+  };
+  workflows.ensureContractGoalState(record);
+  while (workflows.currentContractGoal(record)?.id !== "laboratory.a1c") {
+    workflows.completeContractGoal(record, workflows.currentContractGoal(record).id, { method: "test" });
+  }
+
+  assert.equal(workflows.recordContractFieldEvidence(record, ["L"]), false);
+  assert.equal(workflows.currentContractGoal(record).id, "laboratory.a1c");
+});
+
 test("recognized destination pages advance navigation goals without brittle selectors", () => {
   const record = { id: "navigation", queueIndex: 0, phase: "queued" };
   workflows.ensureContractGoalState(record);
@@ -301,6 +348,14 @@ test("TrakCare page classification uses titles and structural evidence without g
   assert.deepEqual(
     trakCare.classifyTrakCarePage({ title: "Laboratory Results (List) [All]: synthetic", chunks: [], elements: [] }),
     { id: "laboratory_results", confidence: 1, matchedBy: "title" },
+  );
+  assert.deepEqual(
+    trakCare.classifyTrakCarePage({ title: "TrakCare", chunks: [], elements: [], text: "Lab Results - All Episodes" }),
+    { id: "laboratory_results", confidence: 0.75, matchedBy: "structure" },
+  );
+  assert.deepEqual(
+    trakCare.classifyTrakCarePage({ title: "Medication Summary", chunks: [], elements: [] }),
+    { id: "all_meds", confidence: 1, matchedBy: "title" },
   );
   assert.deepEqual(
     trakCare.classifyTrakCarePage({

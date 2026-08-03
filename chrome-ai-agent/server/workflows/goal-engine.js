@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-export const CONTRACT_GOAL_VERSION = 7;
+export const CONTRACT_GOAL_VERSION = 8;
 
 const GOAL_INSTRUCTIONS = Object.freeze({
   "patient_search.return_to_search": "Use the top-left main menu and the semantic Care Provider Review control to return to Patient Episode Search. If the URL changes but the pane is stale, request a same-URL repaint.",
@@ -67,6 +67,15 @@ const FAILURE_MESSAGES = Object.freeze({
   trakcare_anaesthesia_clearance_not_observed: "The selected Anaesthesia Clearance page was not observed.",
   trakcare_anaesthesia_clearance_row_not_resolved: "No unique Anaesthesia Clearance row on or before surgery could be selected safely.",
   trakcare_asa_not_found_after_clearance_review: "ASA Classification was not found after reviewing Anaesthesia Clearance.",
+  trakcare_epr_back_unscoped: "Back to EPR was not uniquely observable before opening the next chart menu.",
+  trakcare_chart_menu_group_not_observed: "The required chart-menu group was not uniquely observable.",
+  trakcare_chart_menu_group_unscoped: "The required chart-menu group was ambiguous.",
+  trakcare_chart_menu_target_not_observed: "The required chart-menu destination was not uniquely observable.",
+  trakcare_chart_menu_target_unscoped: "The required chart-menu destination was ambiguous.",
+  trakcare_chart_menu_destination_not_observed: "The chart-menu destination did not produce a fresh matching page.",
+  trakcare_chart_menu_load_timeout: "The chart-menu destination did not finish loading within 10 seconds.",
+  workflow_goal_page_mismatch: "The current page does not match the active goal.",
+  workflow_goal_page_not_observed: "The current page could not be classified for the active goal.",
   workflow_restart_required: "The run uses an older navigation contract and must be restarted.",
   workflow_scroll_position_unchanged: "The selected scroll region did not move.",
   workflow_field_value_unchanged: "Typing did not apply a new value to the intended field.",
@@ -152,6 +161,14 @@ export function currentContractGoal(record) {
   return state.goals.find(goal => goal.id === state.currentGoalId && goal.status === "active") ||
     state.goals.find(goal => goal.status === "active") ||
     null;
+}
+
+export function goalPageStateStatus(goal, pageStateId) {
+  const allowedPageStates = Array.isArray(goal?.pageStates) ? goal.pageStates : [];
+  if (!allowedPageStates.length) return "allowed";
+  const currentPageState = String(pageStateId || "");
+  if (!currentPageState) return "unknown";
+  return allowedPageStates.includes(currentPageState) ? "allowed" : "mismatch";
 }
 
 export function completeContractGoal(record, goalId, completion = {}) {
@@ -314,6 +331,7 @@ export function recordContractFieldEvidence(record, fieldIds = [], completion = 
   const supplied = [...new Set((fieldIds || []).map(String).filter(Boolean))];
   const invalid = supplied.find(fieldId => !allowed.has(fieldId));
   if (invalid) throw new Error(`${invalid} is not part of active goal ${goal.id}.`);
+  if (goalPageStateStatus(goal, completion.pageStateId) !== "allowed") return false;
   const anaesthesiaGoal = goal.id === "comorbidities.anaesthesia_comments";
   const reusableFieldIds = anaesthesiaGoal
     ? ["K", "M", "N"].filter(fieldId =>

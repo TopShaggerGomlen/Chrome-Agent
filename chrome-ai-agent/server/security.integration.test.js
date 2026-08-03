@@ -249,8 +249,8 @@ test("recognized Patient Episode Search bypasses the provider and returns a veri
         queue: "SYN-1001,2026-01-10,deterministic-search"
       })
     }).then(response => response.json());
-    assert.equal(run.metadata.workflowEngine, "contract-v7");
-    assert.equal(run.records[0].goalState.version, 7);
+    assert.equal(run.metadata.workflowEngine, "contract-v8");
+    assert.equal(run.records[0].goalState.version, 8);
     assert.equal(run.records[0].goalState.currentGoalId, "patient_search.enter_urn");
 
     const patientSearchContext = value => ({
@@ -591,6 +591,153 @@ test("planning a contract-v3 run marks it restart-required without migration", a
     const continueBody = await continueResponse.json();
     assert.equal(continueBody.code, "WORKFLOW_RESTART_REQUIRED");
     assert.equal(continueBody.run.status, "restart_required");
+  } finally {
+    await fakeOllama.close();
+    await server.close();
+  }
+});
+
+test("ASA completion immediately routes to the chart menu and blocks unknown pages before provider planning", async () => {
+  const server = await startServer();
+  const fakeOllama = await startFakeOllama();
+  try {
+    const pairResponse = await fetch(`${server.baseUrl}/pair`, {
+      method: "POST",
+      headers: { Origin: extensionOrigin, "Content-Type": "application/json" },
+      body: JSON.stringify({ extensionId, pairingCode: server.pairingCode })
+    });
+    const { backendToken } = await pairResponse.json();
+    const headers = {
+      Origin: extensionOrigin,
+      Authorization: `Bearer ${backendToken}`,
+      "Content-Type": "application/json"
+    };
+    await fetch(`${server.baseUrl}/settings`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        provider: "gpt_oss_20b_ollama",
+        baseUrl: fakeOllama.baseUrl,
+        model: "fake-local-model"
+      })
+    });
+    const run = await fetch(`${server.baseUrl}/workflow-runs`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        profileId: "urolithiasis-v3",
+        provider: "gpt_oss_20b_ollama",
+        queue: "SYN-1001,2026-01-10,asa-route"
+      })
+    }).then(response => response.json());
+    const runPath = path.join(server.workflowRunsDir, `${run.id}.json`);
+    const persisted = JSON.parse(await readFile(runPath, "utf8"));
+    const record = persisted.records[0];
+    for (const goal of record.goalState.goals) {
+      if (goal.id === "comorbidities.anaesthesia_comments") break;
+      goal.status = "complete";
+    }
+    const anaesthesiaGoal = record.goalState.goals.find(goal =>
+      goal.id === "comorbidities.anaesthesia_comments"
+    );
+    anaesthesiaGoal.status = "active";
+    record.goalState.currentGoalId = anaesthesiaGoal.id;
+    record.phase = "comorbidities";
+    record.fields = {
+      K: { status: "found", value: "1" },
+      M: { status: "found", value: "1" },
+      N: { status: "found", value: "0" }
+    };
+    await writeFile(runPath, `${JSON.stringify(persisted, null, 2)}\n`);
+
+    const planUrl = `${server.baseUrl}/workflow-runs/${run.id}/records/asa-route/plan`;
+    const plan = context => fetch(planUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ context })
+    }).then(response => response.json());
+
+    fakeOllama.setOutput({
+      reply: "Wrong page",
+      done: true,
+      phase: "comorbidities",
+      action: null,
+      fields: [{ fieldId: "Y", status: "found", value: "3" }],
+      warnings: []
+    });
+    const mismatchedPage = await plan({
+      fullPage: {
+        title: "Active Problems",
+        url: "https://fixture.invalid/active-problems",
+        chunks: [],
+        elements: [],
+        formValues: []
+      }
+    });
+    assert.equal(mismatchedPage.action, null);
+    assert.equal(mismatchedPage.reasonCode, "workflow_goal_page_mismatch");
+    assert.equal(mismatchedPage.allowVisualFallback, false);
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    const unknownPage = await plan({
+      fullPage: {
+        title: "Unrelated page",
+        url: "https://fixture.invalid/unrelated",
+        chunks: [],
+        elements: [],
+        formValues: []
+      }
+    });
+    assert.equal(unknownPage.action, null);
+    assert.equal(unknownPage.reasonCode, "workflow_goal_page_not_observed");
+    assert.equal(unknownPage.allowVisualFallback, false);
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    const asaPage = await plan({
+      fullPage: {
+        title: "Operative Forms",
+        url: "https://fixture.invalid/anaesthesia-clearance",
+        chunks: [],
+        elements: [{
+          frameId: 0,
+          selector: "#breadcrumbs-back",
+          tag: "a",
+          role: "link",
+          ariaLabel: "Back to: EPR",
+          visible: true,
+          enabled: true,
+          disabled: false
+        }],
+        formValues: [{
+          frameId: 0,
+          selector: "#asa",
+          label: "ASA Classification",
+          name: "Q100a",
+          value: "ASA III"
+        }]
+      }
+    });
+    assert.deepEqual(asaPage.fieldsUpdated, ["Y"]);
+    assert.equal(asaPage.goal, "laboratory.a1c");
+    assert.equal(asaPage.action.type, "click");
+    assert.equal(asaPage.action.selector, "#breadcrumbs-back");
+    assert.equal(asaPage.reasonCode, "trakcare_epr_back_observed");
+    assert.equal(asaPage.completesGoal, false);
+    assert.equal(fakeOllama.requestCount(), 0);
+
+    const missingChartMenu = await plan({
+      fullPage: {
+        title: "Operative Forms",
+        url: "https://fixture.invalid/anaesthesia-clearance",
+        chunks: [],
+        elements: [],
+        formValues: []
+      }
+    });
+    assert.equal(missingChartMenu.action, null);
+    assert.equal(missingChartMenu.reasonCode, "trakcare_chart_menu_group_not_observed");
+    assert.equal(missingChartMenu.allowVisualFallback, false);
+    assert.equal(fakeOllama.requestCount(), 0);
   } finally {
     await fakeOllama.close();
     await server.close();

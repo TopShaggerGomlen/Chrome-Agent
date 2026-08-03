@@ -24,6 +24,7 @@ import {
   CONTRACT_GOAL_VERSION,
   recordContractGoalOutcome,
   currentContractGoal,
+  goalPageStateStatus,
   reconcileContractGoalEvidence,
   planContractExploration,
   recordContractFieldEvidence,
@@ -2108,7 +2109,7 @@ app.post("/workflow-runs", async (req, res) => {
         cloudConsentKey: consent.key,
         cloudConsentSaved: consent.saved,
         dataClassification: profile.dataClassification,
-        workflowEngine: "contract-v7",
+        workflowEngine: "contract-v8",
         ...workbookMeta
       }
     });
@@ -2309,6 +2310,21 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         pageStateId: pageState?.id
       });
       if (completedFieldGoal) activeGoal = currentContractGoal(record);
+      const asaNavigationDecision = completedFieldGoal
+        ? adapter.deterministicNavigation(profile, record, page)
+        : null;
+      const asaActionValidation = validateWorkflowAction(asaNavigationDecision?.action || null, page, null, {
+        profile,
+        goalId: asaNavigationDecision?.goal || activeGoal?.id,
+        providerPlanned: false
+      });
+      const asaAdapterBlockedActions = asaActionValidation.validActions.filter(action =>
+        !adapter.actionAllowed(profile, action)
+      );
+      const asaAdapterAllowedActions = asaActionValidation.validActions.filter(action =>
+        adapter.actionAllowed(profile, action)
+      );
+      const asaAllowedAction = asaAdapterAllowedActions[0] || null;
       saveRecordAudit(record, "deterministic_asa_classification", { fields: fieldsUpdated });
       const validation = assessUrolithiasisReview(record);
       const saved = await workflowStore.save(run);
@@ -2319,7 +2335,8 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         phase: record.phase,
         recordOrdinal: record.queueIndex,
         planningMode: "deterministic",
-        reasonCode: "trakcare_asa_classification_observed",
+        reasonCode: asaNavigationDecision?.reasonCode || "trakcare_asa_classification_observed",
+        actionType: asaAllowedAction?.type || "",
         observedElementCount: page.elements?.length,
         observedFormValueCount: page.formValues?.length
       });
@@ -2327,17 +2344,23 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
         reply: "ASA Classification was read from the verified Anaesthesia Clearance page.",
         done: false,
         phase: record.phase,
-        action: null,
-        blockedActions: [],
+        action: asaAllowedAction,
+        blockedActions: [
+          ...asaActionValidation.blockedActions,
+          ...asaAdapterBlockedActions.map(action => ({
+            action,
+            reason: `The ${adapter.id} adapter blocked this action.`
+          }))
+        ],
         fieldsUpdated,
         warnings: [],
         planningMode: "deterministic",
         goal: activeGoal?.id || "",
         pageState,
-        reasonCode: "trakcare_asa_classification_observed",
-        postcondition: null,
-        completesGoal: completedFieldGoal,
-        allowVisualFallback: false,
+        reasonCode: asaNavigationDecision?.reasonCode || "trakcare_asa_classification_observed",
+        postcondition: asaAllowedAction ? asaNavigationDecision.postcondition : null,
+        completesGoal: asaNavigationDecision ? false : completedFieldGoal,
+        allowVisualFallback: Boolean(asaNavigationDecision?.allowVisualFallback),
         correlationId: requestCorrelationId,
         contextCursor: resolvedContext.cursor,
         regionHashCount: resolvedContext.regionHashCount,
@@ -2369,6 +2392,22 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       error.statusCode = 409;
       throw error;
     }
+    const activeGoalPageStatus = goalPageStateStatus(activeGoal, pageState?.id);
+    const pageGuardDecision = activeGoal?.fieldIds?.length &&
+      activeGoalPageStatus !== "allowed" &&
+      (!deterministicDecision || deterministicDecision.allowVisualFallback !== false)
+      ? {
+          kind: "blocked",
+          planningMode: "deterministic",
+          goal: activeGoal.id,
+          action: null,
+          postcondition: null,
+          reasonCode: activeGoalPageStatus === "mismatch"
+            ? "workflow_goal_page_mismatch"
+            : "workflow_goal_page_not_observed",
+          allowVisualFallback: false
+        }
+      : null;
     if (["validation.apply_rules", "review.prepare"].includes(activeGoal?.id)) {
       const terminal = advanceTerminalContractGoals(record);
       applyFirstRecordCheckpoint(run, record, terminal.validation.reviewReady, nowIso());
@@ -2405,7 +2444,7 @@ app.post("/workflow-runs/:runId/records/:recordId/plan", async (req, res) => {
       });
       return;
     }
-    const plannedDeterministicDecision = traversalDecision || deterministicDecision;
+    const plannedDeterministicDecision = traversalDecision || deterministicDecision || pageGuardDecision;
     const useDeterministicDecision = plannedDeterministicDecision &&
       (!requestedVisualContext || plannedDeterministicDecision.allowVisualFallback === false);
     if (useDeterministicDecision) {
